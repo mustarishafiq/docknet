@@ -1,0 +1,83 @@
+'use strict';
+// Slip, invois dan laporan dalam PDF. Dibuat di server supaya boleh dilampirkan pada emel tanpa browser.
+const { Pdf } = require('./pdf');
+const I18N = require('../public/lang');
+const INK = '#14213a', SOFT = '#556078', BLUE = '#1b4fd8';
+const kg = (n) => (n == null ? '–' : Number(n).toLocaleString('en-MY', { maximumFractionDigits: 3 }));
+const cash = (n, c = '') => `${c ? c + ' ' : ''}${Number(n).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const tools = (lang) => {
+  const { L, TR } = I18N.make(lang), loc = lang === 'ms' ? 'ms-MY' : 'en-MY';
+  return { L, TR, day: (t) => new Date(t).toLocaleDateString(loc, { day: 'numeric', month: 'short', year: 'numeric' }), time: (t) => (t ? new Date(t).toLocaleString(loc, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }).replace(/[\u202f\u00a0]/g, ' ') : '–') };
+};
+function letterhead(d, c, title, no, note) {
+  const right = d.w - d.m, half = right - 210;
+  d.text(title, right, d.y + 16, { size: 15, bold: true, align: 'right', color: BLUE }).text(no, right, d.y + 32, { size: 10, align: 'right' });
+  if (note) d.text(note, right, d.y + 46, { size: 10, bold: true, align: 'right', color: '#b3261e' });
+  d.para(c.company, d.m, half - d.m, { size: 15, bold: true });
+  for (const l of [c.address, [c.phone, c.email].filter(Boolean).join('   '), c.regNo]) if (l) d.para(l, d.m, half - d.m, { size: 9, color: SOFT });
+  d.y = Math.max(d.y, d.m + 50) + 8; d.line(d.m, d.y, right, d.y, INK, 1.2); d.y += 12;
+}
+function pairs(d, list, cols = 2) {
+  const w = (d.w - 2 * d.m) / cols; let i = 0;
+  for (const [k, v] of list.filter((x) => x[1])) { const x = d.m + (i % cols) * w; d.text(k, x, d.y + 10, { size: 9, color: SOFT, max: 88 }).text(v, x + 92, d.y + 10, { size: 10, bold: true, max: w - 100 }); if (++i % cols === 0) d.y += 16; }
+  if (i % cols) d.y += 16;
+  d.y += 8;
+}
+const TYPE = { receive: 'Delivery', dispatch: 'Collection' }, VEH = { lori: 'Lorry', container: 'Trailer', tank: 'Tanker' };
+
+function slip(t, c, lang, order) {
+  const { L, time } = tools(lang), box = t.vehicle === 'container', d = new Pdf(box ? 'a4' : 'a5l', 32), KIND = { trailer: L('Chassis'), container: L('Container') }, STATE = { empty: L('Empty'), full: L('Loaded') };
+  const src = (s) => (s === 'manual' ? ' (manual)' : s === 'sim' ? L(' (SIMULATED)') : ''), less = (w) => (t.driver_varies ? (w ? ` (${L('less driver {0} kg', kg(w))})` : L(' (without driver)')) : '');
+  letterhead(d, c, L('WEIGHING SLIP'), t.ticket_no, t.status === 'void' ? L('VOID') : t.status === 'open' ? L('STILL ON SITE') : '');
+  pairs(d, [[L('Plate'), t.plate], [L('Vehicle'), L(VEH[t.vehicle])], !box && [L('Purpose'), L(TYPE[t.type])], [L('Company'), t.party], [L('Product'), t.product], [L('Driver'), [...new Set([t.driver, t.out_driver])].filter(Boolean).join(', ')], [L('DO number'), t.do_no], [L('Order'), order], [L('Notes'), t.remarks]].filter(Boolean));
+  if (box) {
+    const text = (w) => (w.units.length ? w.units.map((u) => { const b = t.boxes.find((x) => x.id === u.box); return `${b.number} ${STATE[u.state].toLowerCase()}`; }).join(' + ') : L('prime mover only'));
+    d.table([{ label: L('Weighing'), w: 5, get: (w) => w }, { label: L('Time'), w: 3, get: (w) => w }, { label: 'kg', w: 2, get: (w) => w }].map((x, i) => ({ ...x, align: i === 2 ? 'right' : '', get: (r) => r[i] })), t.weighings.map((w, i) => [`${i + 1}. ${text(w)}${less(w.dw)}${src(w.source)}`, time(w.at), kg(w.weight)]));
+    d.y += 14;
+    d.table([['Unit', 4], [L('Empty'), 2], [L('Loaded'), 2], [L('Goods'), 2]].map(([label, w], i) => ({ label, w, align: i ? 'right' : '', bold: i === 3, get: (r) => r[i] })), [[L('Prime mover'), kg(t.truck), '', ''], ...t.boxes.map((b) => [`${KIND[b.kind]} ${b.number}${b.product ? `, ${b.product}` : ''}`, kg(b.empty_w) + (b.empty_manual != null ? '*' : ''), kg(b.full_w), kg(b.net)])]);
+  } else {
+    d.table([['', 4], [L('Time'), 4], ['Operator', 3], ['kg', 3]].map(([label, w], i) => ({ label, w, align: i === 3 ? 'right' : '', get: (r) => r[i] })), [[L('In') + less(t.in_dw) + src(t.in_source), time(t.in_at), t.in_by, kg(t.in_weight)], [L('Out') + less(t.out_dw) + src(t.out_source), time(t.out_at), t.out_by || '', kg(t.out_weight)]], { size: 10 });
+  }
+  d.y += 8; d.rect(d.m, d.y, d.w - 2 * d.m, 30, '#e3ebff').text(box ? L('GOODS OUT (kg)') : L('NET WEIGHT'), d.m + 10, d.y + 20, { size: 11, bold: true }).text(`${kg(t.net)} kg`, d.w - d.m - 10, d.y + 21, { size: 15, bold: true, align: 'right' }); d.y += 40;
+  if (t.do_weight != null && t.net != null && !box) d.para(`${L('Weight on the DO')}: ${kg(t.do_weight)} kg, ${L('difference {0} kg', (t.net > t.do_weight ? '+' : '') + kg(Math.round((t.net - t.do_weight) * 10) / 10))}`, d.m, d.w - 2 * d.m, { size: 9, color: SOFT });
+  if (t.edits?.length) d.para(L('Corrected {0} by {1}', time(t.edits[0].at), t.edits[0].by), d.m, d.w - 2 * d.m, { size: 9, color: SOFT });
+  const y = Math.max(d.y + 34, d.h - 52), w = (d.w - 2 * d.m - 40) / 2;
+  ['Operator', L('Driver')].forEach((s, i) => { const x = d.m + i * (w + 40); d.line(x, y, x + w, y, INK).text(s, x, y + 13, { size: 9, color: SOFT }); });
+  return d.end();
+}
+function invoice(v, c, lang) {
+  const { L, TR, day } = tools(lang), d = new Pdf('a4', 40), sale = v.type === 'dispatch';
+  letterhead(d, c, sale ? L('INVOICE') : L('SUPPLIER STATEMENT'), v.no, v.status === 'void' ? L('VOID') : '');
+  const top = d.y; d.text(sale ? L('Bill to') : L('Supplier'), d.m, d.y + 10, { size: 9, color: SOFT }); d.y += 15;
+  d.para(v.party, d.m, 260, { size: 12, bold: true }); if (v.address) d.para(v.address, d.m, 260, { size: 9.5 });
+  const y2 = d.y; d.y = top;
+  for (const [k, x] of [[L('Date'), day(v.at)], [L('Due'), v.due && day(v.due)], [L('Period'), `${day(v.since)} – ${day(v.until)}`], [L('Status'), v.status === 'paid' ? L('Paid') : '']]) if (x) { d.text(k, 340, d.y + 10, { size: 9, color: SOFT }).text(x, d.w - d.m, d.y + 10, { size: 10, align: 'right' }); d.y += 16; }
+  d.y = Math.max(d.y, y2) + 14;
+  d.table([{ label: L('Date'), w: 2.2, get: (l) => day(l.at) }, { label: L('Ticket'), w: 3.2, get: (l) => l.ticket_no }, { label: L('Plate'), w: 2, get: (l) => l.plate }, { label: L('Product'), w: 3.4, get: (l) => [l.product || '–', l.unit].filter(Boolean).join(', ') }, { label: 'Net (kg)', w: 1.9, align: 'right', get: (l) => kg(l.net) }, { label: L('{0} per tonne', v.currency), w: 2.2, align: 'right', get: (l) => cash(l.price) }, { label: L('Amount ({0})', v.currency), w: 2.4, align: 'right', get: (l) => cash(l.amount) }], v.lines, { size: 8.5 });
+  if (d.y > d.h - 190) d.add();
+  d.y += 12; const x = d.w - d.m;
+  for (const [k, a] of [[L('Net weight'), `${kg(v.net)} kg`], [L('Subtotal'), cash(v.subtotal, v.currency)], ...(v.tax_rate ? [[`${v.tax_name || L('Tax')} ${v.tax_rate}%`, cash(v.tax, v.currency)]] : [])]) { d.text(k, 340, d.y + 10, { size: 10, color: SOFT }).text(a, x, d.y + 10, { size: 10, align: 'right' }); d.y += 17; }
+  d.rect(330, d.y + 2, x - 330, 28, '#e3ebff').text(L('Total'), 340, d.y + 21, { size: 12, bold: true }).text(cash(v.total, v.currency), x - 10, d.y + 21, { size: 14, bold: true, align: 'right' }); d.y += 46;
+  if (v.notes) d.para(v.notes, d.m, d.w - 2 * d.m, { size: 9.5 });
+  if (sale && c.bank) { d.y += 6; d.para(L('Payment details'), d.m, 400, { size: 9, color: SOFT }); d.para(c.bank, d.m, d.w - 2 * d.m, { size: 9.5 }); }
+  return d.end((i, n) => `${v.no}   ${L('Page {0} of {1}', i, n)}`);
+}
+function report(rows, { from, to, scale }, c, lang) {
+  const { L, day, time } = tools(lang), d = new Pdf('a4', 40), until = to - 1, one = day(from) === day(until);
+  letterhead(d, c, L('WEIGHING REPORT'), one ? day(from) : `${day(from)} – ${day(until)}`);
+  if (scale) d.para(scale, d.m, 400, { size: 10, color: SOFT });
+  const sum = (t) => rows.filter((r) => r.type === t).reduce((a, r) => a + r.net, 0), w = (d.w - 2 * d.m - 24) / 3;
+  [[L('Received'), `${kg(sum('receive'))} kg`, '#e3ebff'], [L('Dispatched'), `${kg(sum('dispatch'))} kg`, '#ffe9dc'], [L('Loads'), String(rows.length), '#eef1f6']].forEach(([k, v, color], i) => { const x = d.m + i * (w + 12); d.rect(x, d.y, w, 44, color).text(k, x + 10, d.y + 16, { size: 9, color: SOFT }).text(v, x + 10, d.y + 34, { size: 14, bold: true }); });
+  d.y += 60;
+  const group = (k, label) => {
+    const m = new Map();
+    for (const r of rows) { const n = r[k] || L('Not specified'), g = m.get(n.toLowerCase()) || { n, receive: 0, dispatch: 0, c: 0 }; g[r.type] += r.net; g.c++; m.set(n.toLowerCase(), g); }
+    d.table([{ label, w: 5, get: (g) => g.n }, { label: L('Loads'), w: 1.4, align: 'right', get: (g) => String(g.c) }, { label: L('Received (kg)'), w: 2.3, align: 'right', get: (g) => (g.receive ? kg(g.receive) : '–') }, { label: L('Dispatched (kg)'), w: 2.3, align: 'right', get: (g) => (g.dispatch ? kg(g.dispatch) : '–') }], [...m.values()].sort((a, b) => b.receive + b.dispatch - a.receive - a.dispatch));
+    d.y += 16;
+  };
+  if (!rows.length) { d.para(L('No completed tickets in this period.'), d.m, 400, { color: SOFT }); return d.end(); }
+  group('product', L('Product')); group('party', L('Company'));
+  d.table([{ label: L('Out'), w: 2.6, get: (r) => time(r.at) }, { label: L('Ticket'), w: 2.5, get: (r) => r.ticket_no }, { label: L('Plate'), w: 1.5, get: (r) => r.plate }, { label: L('Purpose'), w: 1.9, get: (r) => L(TYPE[r.type]) }, { label: L('Company'), w: 2.6, get: (r) => r.party || '–' }, { label: L('Product'), w: 2.4, get: (r) => [r.product, r.unit].filter(Boolean).join(', ') || '–' }, { label: 'Net (kg)', w: 1.5, align: 'right', get: (r) => kg(r.net) }], rows, { size: 7.5 });
+  return d.end((i, n) => `${c.company}   ${L('Page {0} of {1}', i, n)}`);
+}
+module.exports = { slip, invoice, report, cash, kg };

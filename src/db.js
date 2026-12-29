@@ -12,7 +12,16 @@ const DEFAULTS = {
   tcpHost: '192.168.1.100', tcpPort: 4001,
   protocol: 'ascii', pattern: '([+-]?\\s*\\d+)', pollCommand: '', pollMs: 500,
   stableMs: 3000, tolerance: 10, minWeight: 500, capacity: 80000, staleMs: 2000, tareLimit: 300,
+  limitLori: 0, limitTank: 0, limitContainer: 0, overAdmin: false, doLimit: 1, // 0 = tiada had
+  modQueue: true, modOrders: true, modInvoices: true, slotMinutes: 30, slotMax: 4, slotFrom: '08:00', slotTo: '17:00',
+  regNo: '', phone: '', email: '', bank: '', currency: 'RM', taxName: '', taxRate: 0, dueDays: 30,
+  photoDays: 365, plateUrl: '', plateToken: '',
+  smtpHost: '', smtpPort: 587, smtpUser: '', smtpPass: '', mailFrom: '', mailSlips: false, reportTo: '', reportTime: '18:00', reportLang: 'en',
+  hookUrl: '', hookSecret: '', cloud: 'off', cloudFolder: '', cloudUrl: '', cloudBucket: '', cloudRegion: '', cloudPath: '', cloudUser: '', cloudPass: '', backupPass: '',
 };
+// Kata laluan dan token: disimpan di server sahaja. Tidak dihantar ke browser dan tidak ditulis dalam sejarah.
+const SECRETS = ['plateToken', 'smtpPass', 'hookSecret', 'cloudPass', 'backupPass'];
+const RULES = { withSim: true, tareLimit: DEFAULTS.tareLimit, limits: {}, overAdmin: false, slotMinutes: 30, slotMax: 4, hook: '', mailSlips: false };
 
 const NO_SIM = "AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'";
 const pad = (n, w = 2) => String(n).padStart(w, '0');
@@ -37,7 +46,7 @@ class AppError extends Error {
 class Store {
   constructor(dir) {
     this.dir = dir;
-    this.rules = { withSim: true, tareLimit: DEFAULTS.tareLimit }; // ditetapkan oleh server mengikut tetapan
+    this.rules = { ...RULES }; // ditetapkan oleh server mengikut tetapan
     fs.mkdirSync(dir, { recursive: true });
     this.db = new DatabaseSync(path.join(dir, 'weighbridge.db'));
     // FULL: rekod yang sudah disahkan tidak hilang jika bekalan elektrik terputus.
@@ -171,20 +180,22 @@ class Store {
   openTicket(f, w, user) {
       const dup = this.get("SELECT ticket_no FROM tickets WHERE plate=? AND status='open'", f.plate);
       if (dup) throw new AppError(409, 'already_in', `${f.plate} is still on site (${dup.ticket_no}). Do the weigh out first.`);
+      f = this.withOrder(f);
       f = { ...f, party: this.known('party', f.party), product: this.known('product', f.product) };
       this.knownLorry(f.plate, f.vehicle, f.party);
       const now = Date.now(), day = localDay(now);
       const { n } = this.get('INSERT INTO counters VALUES (?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n', day);
-      const r = this.run(`INSERT INTO tickets (ticket_no,status,vehicle,type,plate,party,product,driver,do_no,remarks,in_weight,in_at,in_by,in_source,in_raw,in_dw)
-        VALUES (?,'open',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, `WB${day}-${pad(n, 4)}`, f.vehicle, f.type, f.plate, f.party, f.product, this.driverName(f.driver), f.do_no, f.remarks,
-      w.value, now, user.name, w.source, w.raw ?? null, this.driverWeight(f.driver, f.driver_off));
+      const r = this.run(`INSERT INTO tickets (ticket_no,status,vehicle,type,plate,party,product,driver,do_no,remarks,in_weight,in_at,in_by,in_source,in_raw,in_dw,in_scale,order_id,do_weight)
+        VALUES (?,'open',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, `${this.get('SELECT prefix FROM scales WHERE id=?', w.scale ?? 1).prefix}${day}-${pad(n, 4)}`, f.vehicle, f.type, f.plate, f.party, f.product, this.driverName(f.driver), f.do_no, f.remarks,
+      w.value, now, user.name, w.source, w.raw ?? null, this.driverWeight(f.driver, f.driver_off), w.scale ?? 1, f.order_id ?? null, f.do_weight ?? null);
+      this.useBooking(f.plate, Number(r.lastInsertRowid));
       return Number(r.lastInsertRowid);
   }
   weighIn(f, w, user, after = () => {}, confirm = false) {
     return this.tx(() => {
       const id = this.openTicket(f, w, user);
       // Lori yang datang mengambil barang masuk kosong, jadi berat masuk ialah berat kosongnya
-      if (f.type === 'dispatch') this.warn([this.tareWarning(f.plate, f.vehicle, r3(w.value - (this.ticket(id).in_dw ?? 0)))], confirm);
+      this.warn([this.overload(id, w.value, user), this.orderWarning(id), f.type === 'dispatch' && this.tareWarning(f.plate, f.vehicle, r3(w.value - (this.ticket(id).in_dw ?? 0)))], confirm);
       this.audit(user.username, 'weigh_in', id, { ...w, confirmed: !!confirm });
       after(id);
       return this.ticket(id);
@@ -199,14 +210,15 @@ class Store {
       const [inW, outW] = lessDriver([{ weight: t.in_weight, dw: t.in_dw }, { weight: w.value, dw }]);
       const diff = t.type === 'receive' ? inW - outW : outW - inW;
       const gross = Math.max(inW, outW), tare = Math.min(inW, outW);
-      this.warn([diff <= 0 && ['direction', t.type === 'receive'
+      const odd = t.type === 'receive' && diff > 0 && this.tareWarning(t.plate, t.vehicle, tare); // sebelum tiket ini sendiri masuk dalam purata
+      this.run(`UPDATE tickets SET status='closed',out_weight=?,out_at=?,out_by=?,out_source=?,out_raw=?,gross=?,tare=?,net=?,do_no=?,remarks=?,out_driver=?,out_dw=?,out_scale=?,do_weight=? WHERE id=?`,
+        w.value, Date.now(), user.name, w.source, w.raw ?? null, gross, tare, Math.round((gross - tare) * 1000) / 1000, f.do_no || t.do_no, f.remarks || t.remarks, driver, dw, w.scale ?? 1, f.do_weight ?? t.do_weight, id);
+      this.warn([this.overload(id, w.value, user, true), diff <= 0 && ['direction', t.type === 'receive'
         ? 'A delivery lorry should be lighter on the way out, but the weight out is the same or higher.'
         : 'A collection lorry should be heavier on the way out, but the weight out is the same or lower.'],
-      t.type === 'receive' && diff > 0 && this.tareWarning(t.plate, t.vehicle, tare)], confirm);
-      this.run(`UPDATE tickets SET status='closed',out_weight=?,out_at=?,out_by=?,out_source=?,out_raw=?,gross=?,tare=?,net=?,do_no=?,remarks=?,out_driver=?,out_dw=? WHERE id=?`,
-        w.value, Date.now(), user.name, w.source, w.raw ?? null, gross, tare, Math.round((gross - tare) * 1000) / 1000, f.do_no || t.do_no, f.remarks || t.remarks, driver, dw, id);
+      odd, diff > 0 && this.orderWarning(id)], confirm);
       this.audit(user.username, 'weigh_out', id, { ...w, confirmed: !!confirm });
-      after(id);
+      after(id); this.closed(id);
       return this.ticket(id);
     });
   }
@@ -215,21 +227,23 @@ class Store {
       const t = this.ticket(id);
       if (t.status === 'void') throw new AppError(409, 'void', 'The ticket is already voided');
       const boxes = this.ticketBoxes(id);
-      this.assertUnused(id, 0, boxes);
+      this.assertUnused(id, 0, boxes); this.assertUnbilled(id, boxes);
       this.run("UPDATE tickets SET status='void',void_reason=? WHERE id=?", reason, id);
       this.refreshAround(boxes.map((b) => b.id), true);
-      this.prune();
+      this.run("UPDATE bookings SET status='waiting',ticket_id=NULL WHERE ticket_id=?", id);
+      this.prune(); this.event('ticket.voided', () => this.publicTicket(id));
       this.audit(user.username, 'void', id, { reason });
       return this.ticket(id);
     });
   }
   // Tiket simulasi tidak dikira dalam jumlah apabila indicator sebenar digunakan.
-  summary(days, withSim) {
+  summary(days, withSim, ids) {
+    const at = this.inScales(ids), boxAt = ids ? `AND in_ticket IN (SELECT id FROM tickets WHERE 1 ${at})` : '';
     const d = new Date(); const start = (back) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
     const from = start(days - 1);
-    const closed = this.all(`SELECT * FROM tickets WHERE status='closed' AND out_at>=? ${withSim ? '' : NO_SIM}`, from);
+    const closed = this.all(`SELECT * FROM tickets WHERE status='closed' AND out_at>=? ${withSim ? '' : NO_SIM} ${at}`, from);
     const rows = [...closed.filter((t) => t.vehicle !== 'container'),
-      ...this.all(`SELECT * FROM boxes WHERE status='out' AND out_ticket IS NOT NULL AND net IS NOT NULL AND out_at>=? ${withSim ? '' : 'AND sim=0'}`, from)];
+      ...this.all(`SELECT * FROM boxes WHERE status='out' AND out_ticket IS NOT NULL AND net IS NOT NULL AND out_at>=? ${withSim ? '' : 'AND sim=0'} ${boxAt}`, from)];
     const byDay = Array.from({ length: days }, (_, i) => ({ day: start(days - 1 - i), receive: 0, dispatch: 0, count: 0 }));
     const index = new Map(byDay.map((x) => [localDay(x.day), x]));
     const group = (key) => {
@@ -240,8 +254,8 @@ class Store {
     let minutes = 0;
     for (const t of rows) { const x = index.get(localDay(t.out_at)); if (x) x[t.type] += t.net; }
     for (const t of closed) { const x = index.get(localDay(t.out_at)); if (x) x.count++; minutes += (t.out_at - t.in_at) / 60000; }
-    const inside = this.get(`SELECT COUNT(*) n FROM tickets WHERE status='open' ${withSim ? '' : NO_SIM}`).n;
-    return { days: byDay, products: group('product'), parties: group('party'), count: closed.length, inside, yard: this.get(`SELECT COUNT(*) n FROM boxes WHERE status='yard' ${withSim ? '' : 'AND sim=0'}`).n, minutes: closed.length ? Math.round(minutes / closed.length) : null };
+    const inside = this.get(`SELECT COUNT(*) n FROM tickets WHERE status='open' ${withSim ? '' : NO_SIM} ${at}`).n;
+    return { days: byDay, products: group('product'), parties: group('party'), count: closed.length, inside, yard: this.get(`SELECT COUNT(*) n FROM boxes WHERE status='yard' ${withSim ? '' : 'AND sim=0'} ${boxAt}`).n, minutes: closed.length ? Math.round(minutes / closed.length) : null };
   }
   // --- lori kontena: beberapa timbangan dalam satu lawatan ---
   weighings(...tickets) {
@@ -327,9 +341,9 @@ class Store {
       const t = this.ticket(id);
       if (t.status !== 'open' || t.vehicle !== 'container') throw new AppError(409, 'not_open', 'This ticket is already closed or voided');
       const before = this.ticketBoxes(id), knew = first ? null : solve(this.equations(...this.related([id]))).truck(id);
-      if (!first) this.run('UPDATE tickets SET do_no=?,remarks=? WHERE id=?', f.do_no || t.do_no, f.remarks || t.remarks, id);
+      if (!first) this.run('UPDATE tickets SET do_no=?,remarks=?,out_scale=? WHERE id=?', f.do_no || t.do_no, f.remarks || t.remarks, w.scale ?? 1, id);
       const driver = this.driverName(f.driver || t.driver), dw = this.driverWeight(driver, f.driver_off, this.weighings(id));
-      const wid = Number(this.run('INSERT INTO weighings (ticket_id,weight,at,by,source,raw,driver,dw) VALUES (?,?,?,?,?,?,?,?)', id, w.value, Date.now(), user.name, w.source, w.raw ?? null, driver, dw).lastInsertRowid);
+      const wid = Number(this.run('INSERT INTO weighings (ticket_id,weight,at,by,source,raw,driver,dw,scale) VALUES (?,?,?,?,?,?,?,?,?)', id, w.value, Date.now(), user.name, w.source, w.raw ?? null, driver, dw, w.scale ?? 1).lastInsertRowid);
       for (const u of f.units) {
         let b = this.get("SELECT * FROM boxes WHERE number=? AND status IN ('truck','yard')", u.number);
         if (b && first) throw new AppError(409, 'in_yard', b.status === 'yard' ? `${u.number} is recorded as still in the yard. Check the number.` : `${u.number} is recorded on another lorry. Check the number.`);
@@ -348,7 +362,7 @@ class Store {
         if (b.net != null && b.net <= 0) wrong(`${b.number} is no heavier loaded than empty.`);
       }
       const { residual } = solve(this.equations(id));
-      this.warn([residual > limit && ['check', `This weight differs by ${Math.round(residual)} kg from an earlier weighing with the same load.`],
+      this.warn([this.overload(id, w.value, user, !first), first && this.orderWarning(id), residual > limit && ['check', `This weight differs by ${Math.round(residual)} kg from an earlier weighing with the same load.`],
         knew == null && this.tareWarning(t.plate, 'container', s.truck(id))], confirm);
       this.audit(user.username, 'weigh_container', id, { ...w, units: f.units, confirmed: !!confirm });
       after(id);
@@ -380,7 +394,8 @@ class Store {
       this.run("UPDATE tickets SET status='closed',out_weight=?,out_at=?,out_by=?,out_source=?,out_raw=?,tare=? WHERE id=?",
         last.weight, Date.now(), user.name, last.source, last.raw, this.visit(id).truck, id);
       this.refreshAround(this.ticketBoxes(id).map((b) => b.id));
-      this.audit(user.username, 'finish', id, { missing: miss });
+      this.warn([this.orderWarning(id)], confirm);
+      this.audit(user.username, 'finish', id, { missing: miss }); this.closed(id);
       return this.visit(id);
     });
   }
@@ -402,6 +417,7 @@ class Store {
       const b = this.get("SELECT * FROM boxes WHERE id=? AND status<>'void'", id);
       if (!b) throw new AppError(404, 'not_found', 'Container or chassis not found');
       if (f.empty != null) {
+        this.assertUnbilled(0, [b]);
         if (b.full_w != null && f.empty >= b.full_w) throw new AppError(409, 'impossible', 'The empty weight must be less than the loaded weight');
         this.run('UPDATE boxes SET empty_manual=? WHERE id=?', f.empty, id);
       } else {
@@ -414,17 +430,17 @@ class Store {
       return this.get('SELECT * FROM boxes WHERE id=?', id);
     });
   }
-  boxes(view, q = '', limit = 200) {
+  boxes(view, q = '', limit = 200, ids = null) {
     const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
     return this.all(`SELECT b.*, i.ticket_no in_no, i.plate in_plate, o.ticket_no out_no, o.plate out_plate FROM boxes b LEFT JOIN tickets i ON i.id=b.in_ticket LEFT JOIN tickets o ON o.id=b.out_ticket
-      WHERE b.status IN (${{ yard: "'yard'", out: "'out'", all: "'truck','yard','out'" }[view]}) AND (b.number LIKE ? ESCAPE '\\' OR b.party LIKE ? ESCAPE '\\' OR b.product LIKE ? ESCAPE '\\')
+      WHERE b.status IN (${{ yard: "'yard'", out: "'out'", all: "'truck','yard','out'" }[view]}) AND (b.number LIKE ? ESCAPE '\\' OR b.party LIKE ? ESCAPE '\\' OR b.product LIKE ? ESCAPE '\\') ${this.inScales(ids, 'i.in_scale')}
       ORDER BY COALESCE(b.out_at, b.in_at) DESC, b.id DESC LIMIT ?`, like, like, like, limit);
   }
-  search({ q = '', from, to, status = '', limit = 200, offset = 0, withSim = true }) {
+  search({ q = '', from, to, status = '', limit = 200, offset = 0, withSim = true, ids = null }) {
     const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
-    const where = `WHERE in_at>=? AND in_at<? AND (?='' OR status=?) AND (plate LIKE ? ESCAPE '\\' OR ticket_no LIKE ? ESCAPE '\\' OR party LIKE ? ESCAPE '\\' OR product LIKE ? ESCAPE '\\' OR do_no LIKE ? ESCAPE '\\'
-      OR id IN (SELECT w.ticket_id FROM weighings w JOIN weighing_units u ON u.weighing_id=w.id JOIN boxes b ON b.id=u.box_id WHERE w.void=0 AND b.number LIKE ? ESCAPE '\\'))`;
-    const a = [from, to, status, status, like, like, like, like, like, like];
+    const where = `WHERE in_at>=? AND in_at<? ${this.inScales(ids)} AND (?='' OR status=?) AND (plate LIKE ? ESCAPE '\\' OR ticket_no LIKE ? ESCAPE '\\' OR party LIKE ? ESCAPE '\\' OR product LIKE ? ESCAPE '\\' OR do_no LIKE ? ESCAPE '\\'
+      OR order_id IN (SELECT id FROM orders WHERE no LIKE ? ESCAPE '\\') OR id IN (SELECT w.ticket_id FROM weighings w JOIN weighing_units u ON u.weighing_id=w.id JOIN boxes b ON b.id=u.box_id WHERE w.void=0 AND b.number LIKE ? ESCAPE '\\'))`;
+    const a = [from, to, status, status, like, like, like, like, like, like, like];
     const goods = (type) => this.get(`SELECT COALESCE(SUM(net),0) n FROM boxes WHERE status='out' AND type=? ${withSim ? '' : 'AND sim=0'} AND out_ticket IN (SELECT id FROM tickets ${where})`, type, ...a).n;
     const totals = this.get(`SELECT COUNT(*) total, COALESCE(SUM(status='open'),0) inside,
         COALESCE(SUM(CASE WHEN status='closed' AND type='receive' AND vehicle<>'container' ${withSim ? '' : NO_SIM} THEN net END),0) received,
@@ -441,16 +457,21 @@ class Store {
   }
 
   // Satu salinan penuh sehari, simpan 30 terakhir.
-  backup() {
+  backup(fresh) {
     const dir = path.join(this.dir, 'backup');
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `weighbridge-${localDay(Date.now())}.db`);
-    if (fs.existsSync(file)) return;
+    if (fs.existsSync(file) && !fresh) return file;
     fs.rmSync(file + '.tmp', { force: true });
     this.run('VACUUM INTO ?', file + '.tmp');
     fs.renameSync(file + '.tmp', file);
     for (const f of fs.readdirSync(dir).filter((x) => /^weighbridge-\d{8}\.db$/.test(x)).sort().slice(0, -30)) fs.rmSync(path.join(dir, f));
+    return file;
+  }
+  backups() {
+    const dir = path.join(this.dir, 'backup'), list = fs.existsSync(dir) ? fs.readdirSync(dir).filter((x) => /^weighbridge-\d{8}\.db$/.test(x)).sort() : [], last = list.at(-1);
+    return { count: list.length, at: last ? fs.statSync(path.join(dir, last)).mtimeMs : null, folder: path.resolve(dir) };
   }
 }
-Object.assign(Store.prototype, require('./lists')(AppError));
-module.exports = { Store, AppError, DEFAULTS };
+Object.assign(Store.prototype, require('./lists')(AppError), require('./ops')(AppError, DEFAULTS), require('./office')(AppError));
+module.exports = { Store, AppError, DEFAULTS, SECRETS, RULES };

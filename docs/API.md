@@ -1,0 +1,107 @@
+# DockNet API
+
+For accounting, ERP or other systems on the same network. All weights are in kilograms and all times are in UTC (ISO 8601).
+
+## Get a key
+
+Create one in **Settings > Connections**. It is shown only once.
+
+- **Read only:** read tickets, invoices, orders and live weights.
+- **Read and write:** also add orders and bookings.
+
+Send the key with every request:
+
+```sh
+curl -H "Authorization: Bearer dn_..." http://192.168.1.10:8080/api/v1/tickets?status=completed
+```
+
+Other devices can connect only when DockNet is started with `HOST=0.0.0.0`. Traffic is not encrypted, so keep it on an internal network.
+
+## Read
+
+| Request | Returns |
+|---|---|
+| `GET /api/v1/tickets` | Tickets. Filters: `status` (`completed`, `on_site`, `voided`), `from` and `to` (weigh in date, `YYYY-MM-DD`) |
+| `GET /api/v1/tickets/{id}` | One ticket |
+| `GET /api/v1/invoices` | Invoices and supplier statements, with their lines |
+| `GET /api/v1/invoices/{id}` | One invoice |
+| `GET /api/v1/orders` | Orders with the quantity delivered and the balance. Filter: `status` (`open`, `closed`) |
+| `GET /api/v1/weighbridges` | Each weighbridge with its live weight and status |
+
+Lists are returned as `{"data": [...]}`. Tickets and invoices come oldest first, 100 at a time. For the next page, send the last `id` as `after_id`. `limit` can be up to 500.
+
+A ticket:
+
+```json
+{
+  "id": 182,
+  "ticket_no": "WB20261229-0006",
+  "status": "completed",
+  "vehicle": "lorry",
+  "purpose": "delivery",
+  "plate": "NEW777",
+  "company": "Northgate Quarry",
+  "product": "Fine sand",
+  "driver": "",
+  "do_no": "",
+  "do_weight_kg": 30000,
+  "order_no": "PO-2041",
+  "notes": "",
+  "in_at": "2026-12-29T11:56:29.580Z",
+  "in_weight_kg": 41800,
+  "out_at": "2026-12-29T11:56:53.808Z",
+  "out_weight_kg": 12000,
+  "gross_kg": 41800,
+  "tare_kg": 12000,
+  "net_kg": 29800,
+  "over_limit_kg": null,
+  "weighbridge": "Gate A",
+  "manual": false,
+  "simulated": false
+}
+```
+
+A trailer ticket has `purpose: null` and a `units` list with the weight of each container and chassis. Ignore tickets with `simulated: true`: they come from the simulator.
+
+## Write
+
+Both need a **Read and write** key and a JSON body.
+
+`POST /api/v1/orders` adds an order. If the number already exists, that order is replaced with the new details.
+
+```json
+{ "no": "PO-2041", "purpose": "delivery", "company": "Northgate Quarry", "product": "Fine sand", "quantity_kg": 250000, "price_per_tonne": 32 }
+```
+
+`POST /api/v1/bookings` books a time slot.
+
+```json
+{ "plate": "WYK316", "day": "2026-12-30", "time": "10:30", "purpose": "delivery", "vehicle": "lorry", "order_no": "PO-2041" }
+```
+
+`purpose` is `delivery` or `collection`. `vehicle` is `lorry`, `trailer` or `tanker`. A full slot returns `409`.
+
+Errors come back as `{"code": "...", "error": "..."}` with a 4xx status.
+
+## Webhook
+
+Enter an address in **Settings > Connections** and DockNet sends a `POST` to it when something happens:
+
+| Event | When |
+|---|---|
+| `ticket.completed` | A lorry has weighed out |
+| `ticket.corrected` | The details of a completed ticket were corrected |
+| `ticket.voided` | A ticket was voided |
+| `invoice.issued` | An invoice was issued |
+
+```json
+{ "event": "ticket.completed", "at": "2026-12-29T11:56:54.012Z", "data": { "id": 182, "ticket_no": "WB20261229-0006" } }
+```
+
+`data` is the full ticket or invoice, as above. Answer with a 2xx status. Anything else is tried again up to eight times over about two hours, so the same event can arrive twice: use `event` with `data.id` to spot repeats.
+
+If a signing secret is set, check the `X-DockNet-Signature` header. It is `sha256=` followed by the HMAC-SHA256 of the raw request body in hex.
+
+## Plate cameras
+
+A camera that reads plates by itself can send them to the address shown in **Settings > Weighbridges**, under **Cameras**. DockNet looks for the plate in the address, JSON, XML or form fields.

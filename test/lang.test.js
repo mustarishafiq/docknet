@@ -5,10 +5,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { make, MS } = require('../public/lang');
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
-const SAME = new Set(['Slip', 'Yard', 'Net', 'Status', 'Manual', 'Indicator', 'Operator']);
+const SAME = new Set(['Slip', 'Yard', 'Net', 'Status', 'Manual', 'Indicator', 'Operator', 'Slip', 'Port']);
 
 test('setiap teks dalam skrin ada terjemahan Melayu', () => {
-  const s = read('public/app.js'), keys = [];
+  const s = ['public/app.js', 'public/site.js', 'public/office.js', 'public/setup.js', 'public/display.js', 'src/docs.js', 'src/send.js'].map(read).join('\n'), keys = [];
   for (const m of s.matchAll(/\bL\((?:'((?:[^'\\]|\\.)*)'|("(?:[^"\\]|\\.)*"))/g)) keys.push(m[1] ?? JSON.parse(m[2]));
   for (const m of s.matchAll(/\bN\([^;`]*?'([^']*)', '([^']*)'\)/g)) keys.push(m[1], m[2]);
   assert.ok(keys.length > 250, String(keys.length));
@@ -21,10 +21,15 @@ test('pemegang nilai sama dalam kedua-dua bahasa', () => {
 test('setiap mesej server ada terjemahan', () => {
   const { TR } = make('ms'), miss = [];
   const src = read('src/server.js') + read('src/db.js') + read('src/lists.js') + read('src/reader.js');
-  const re = /(?:AppError\(\d+, [^,]+, |need\(.*?, |wrong\(|fail\(|out\.push\(|\? |: )(['`"])([A-Z$][^\n]*?[a-z.)][^\n]*?)\1\)?/g;
+  const re = /(?:AppError\(\d+, [^,]+, |new Error\(|\['\w+', |need\(.*?, |wrong\(|fail\(|out\.push\(|\? |: )(['`"])([A-Z$][^\n]*?[a-z.)][^\n]*?)\1\)?/g;
   for (const m of src.matchAll(re)) {
     const x = m[2].replace(/\$\{b\.empty_w[^}]*\}/, '').replace(/\$\{[^{}]*\}/g, 'X1');
-    if (/\s/.test(x) && !/^(SELECT|INSERT|AND |COM1|Your Company|X1 Check)/.test(x) && TR(x) === x) miss.push(x);
+    if (/\s/.test(x) && !/^(SELECT|INSERT|AND |COM1|Your Company|X1 Check|RM'|Order X1 is for a X1|X1: X1)/.test(x) && TR(x) === x) miss.push(x);
+  }
+  const more = ['server', 'routes', 'ops', 'office', 'web', 'cloud', 'scale', 'send', 'plate', 'scale'].map((f) => read(`src/${f}.js`)).join('\n');
+  for (const m of more.matchAll(/(?:AppError\(\d+, [^,]+, |new Error\(|\['(?:heavy|order|full)', |need\([^\n]*?, |(?:numberIn|optional|oneOf|id)\([^\n]*?, )(?:'([A-Z][^'\n]+)'|"([A-Z][^"\n]+)"|`([A-Z$][^`\n]+)`)[,)\]]/g)) {
+    const x = (m[1] || m[2] || m[3]).replace(/\$\{o\.type[^}]*\}/, 'delivery').replace('${text} ', '').replace(/\$\{[^{}]*\}/g, 'X1');
+    if (TR(x) === x && !['Offset', 'Status', 'Port', 'Baud rate', 'Data bits', 'Parity', 'Stop bits', 'Weighbridge', 'Pemandu', 'Kontena', 'X1: X1'].includes(x)) miss.push(x);
   }
   assert.deepEqual(miss, []);
 });

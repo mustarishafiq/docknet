@@ -10,6 +10,13 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 - Lorries, tankers and trailers, with the weight of each container and the goods inside
 - A yard list of containers and chassis that were left behind, to be picked up by any lorry
 - Weekly driver weights, taken off the lorry weight
+- A queue with booked time slots, and an outdoor screen that tells drivers when to come in
+- Orders (PO/DO) with the balance left, and a warning when a lorry is over its load limit
+- Cameras that keep a picture of every weighing and fill in the plate
+- Traffic lights and a barrier, through a network relay
+- Prices, invoices and supplier statements, as PDF, by email or WhatsApp
+- Several weighbridges and branches in one system
+- An [API and webhook](docs/API.md) for other systems, and an encrypted backup outside the PC
 - A list of lorries with their usual empty weight, and a warning when one is far off
 - Company and product lists that find spelling duplicates and merge them
 - Ticket corrections that never touch the weights, and a record of who did what
@@ -19,6 +26,10 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 | Containers | Yard |
 |---|---|
 | ![Weighing a container lorry, with the net weight of the goods](docs/images/trailer.webp) | ![Containers and a chassis in the yard, each with its weight](docs/images/yard.webp) |
+| **Queue** | **Orders** |
+| ![Lorries waiting in line and the time slots for today](docs/images/queue.webp) | ![Orders with how much was delivered and the balance](docs/images/orders.webp) |
+| **Invoices** | **Outdoor screen** |
+| ![An invoice made from the weighing tickets](docs/images/invoices.webp) | ![Screen for drivers with the plate, weight and next lorries](docs/images/display.webp) |
 | **Drivers** | **Summary** |
 | ![Drivers with their latest weight and who is due](docs/images/drivers.webp) | ![Tonnes received and dispatched each day](docs/images/summary.webp) |
 | **Lists** | **Activity** |
@@ -65,7 +76,7 @@ The system starts with a simulator. To use it from other PCs or phones on the sa
 ## Connect the real indicator
 
 1. Plug in the serial/USB cable and set the indicator output to *continuous*. Close any other program that uses the same COM port.
-2. Open **Settings > Indicator**, choose **Real indicator** and the port, then press **Detect settings automatically**.
+2. Open **Settings > Weighbridges**, choose **Real indicator** and the port, then press **Detect settings automatically**.
 3. Compare the detected weight with the indicator display, then press **Yes, use these settings**.
 
 If nothing is found, open **Manual serial settings** and enter the values from the indicator manual. **Raw data** shows what is being received.
@@ -97,6 +108,36 @@ Before real use, compare the system with the indicator display at several weight
 - **Possible duplicates** shows names that look the same. Merging changes every old ticket and report to one name and can't be undone.
 - Operators can view the lists. Only an admin can change them.
 
+## Several weighbridges
+
+- Add one in **Settings > Weighbridges**, each with its own indicator, cameras, lights and ticket prefix. The indicators must be connected to the PC that runs DockNet.
+- A lorry can weigh in on one and out on another.
+- Give each a **Branch** if they are at different places. The queue is separate for each branch, and records and summaries can be filtered.
+- Two sites far apart each need their own DockNet, unless the indicator's serial signal reaches the same PC (for example through a serial-to-network adapter with a virtual COM port).
+
+## Queue and orders
+
+- **Queue:** book a lorry into a time slot, or press **Lorry arrived** to give it a number. **Call** shows the number on the outdoor screen. Weighing in takes the lorry out of the queue.
+- **Orders:** choose the order when weighing in. The page shows what was delivered and what is left. Enter the weight on the DO to see the difference.
+- **Load limits:** set one for each vehicle type in **Settings > General**, or for a single lorry in **Lists**. The limit is for the lorry and load together. You can require an admin to release an overloaded lorry.
+- Each module can be turned off in **Settings > General**.
+
+## Cameras, lights and barrier
+
+- **Camera:** enter its snapshot (JPEG) address in **Settings > Weighbridges**. Pictures are saved in `data/photos` at every weighing.
+- **Plate reading** needs one of these: a camera that reads plates by itself and sends them to DockNet, or a plate reader service such as Plate Recognizer. With a service, the pictures are sent to it. The operator can always correct the plate.
+- **Lights and barrier:** one command on each line for a network relay, `http://...` or `modbus://address/unit/coil/on` (`on`, `off` or `pulse`).
+- **DockNet only sends the open command. The barrier must have its own safety sensor (loop or photocell) and controller so it never closes on a lorry or a person.**
+- **Outdoor screen:** open its link on a TV or tablet. It shows the weight, what the driver should do and who is next.
+
+## Prices, invoices and sending
+
+- Set a price per tonne for each product, for one company, or on the order. **Invoices > To invoice** gathers the tickets that are not on an invoice yet.
+- An issued invoice keeps its prices and tax. If something is wrong, void it and issue a new one. A ticket on an invoice can't be voided until that invoice is voided.
+- Purchases become a supplier statement for payment.
+- The invoice is a PDF. **It is not submitted to MyInvois (LHDN e-Invoice)**; use your accounting system for that.
+- Email needs your own mail server (SMTP) in **Settings > Sending**. DockNet can email the slip when a lorry leaves and a report every day. WhatsApp opens with the details written out, ready to send.
+
 ## Corrections and activity
 
 - **Correct details** on a ticket changes the plate, purpose, company, product, DO number and notes. Weights, times and driver can't be changed: void the ticket and weigh again.
@@ -114,7 +155,17 @@ Before real use, compare the system with the indicator display at several weight
 
 ## Data
 
-Database: `data/weighbridge.db`. Daily backup: `data/backup/` (last 30). Copy the backup folder somewhere else too, because a disk failure would affect both.
+Database: `data/weighbridge.db`. Daily backup: `data/backup/` (last 30).
+
+Set up a copy outside the PC in **Settings > Backup**: a Google Drive, OneDrive or network folder, S3 storage (Cloudflare R2, Backblaze B2, Wasabi, Amazon S3) or WebDAV (Nextcloud). With a backup password, the copy is encrypted. Without that password it can't be opened, so keep it somewhere safe. Pictures are not in the backup; copy `data/photos` yourself if you need them.
+
+To restore, stop DockNet and run this in its folder:
+
+```sh
+npm run restore -- backup-file data/restored.db "backup password"
+```
+
+Then rename `data/weighbridge.db` to keep it, delete `weighbridge.db-wal` and `weighbridge.db-shm` if they are there, and rename `restored.db` to `weighbridge.db`. Start DockNet again.
 
 Test: `npm test`
 

@@ -3,24 +3,22 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Store, AppError, DEFAULTS } = require('./db');
-const { WeightEngine } = require('./engine');
-const { Reader } = require('./reader');
+const { Scale } = require('./scale');
+const { pack, put, nameOf } = require('./cloud');
+const { runJob } = require('./send');
+const { reason } = require('./web');
 const { autodetect, serialListener } = require('./autodetect');
 const I18N = require('../public/lang');
 const { PROTOCOLS, createDecoder, detect } = require('./protocols');
+const moreRoutes = require('./routes');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.woff2': 'font/woff2' };
-const WHY = {
-  offline: 'No signal from the indicator', moving: 'The weight is still settling', low: 'No vehicle on the weighbridge',
-  net: 'The indicator is in NET mode. Clear the tare on the indicator first.', overload: 'The weight is over the limit',
-  locked: 'This weight is already recorded. The vehicle must leave first.',
-};
 
 // Kod dalam database kekal; CSV memaparkan label.
 const SRC = { serial: 'Indicator', tcp: 'Indicator', sim: 'Simulated', manual: 'Manual' };
 const CODES = { vehicle: { lori: 'Lorry', container: 'Trailer', tank: 'Tanker' }, kind: { trailer: 'Chassis', container: 'Container' }, state: { empty: 'Empty', full: 'Loaded' }, type: { receive: 'Delivery', dispatch: 'Collection' },
-  status: { open: 'On site', closed: 'Completed', void: 'Voided', truck: 'On lorry', yard: 'In the yard', out: 'Left' }, size: { '20 kaki': '20 ft', '40 kaki': '40 ft', 'Tank ISO': 'ISO tank' }, in_source: SRC, out_source: SRC };
+  status: { open: 'On site', closed: 'Completed', void: 'Voided', truck: 'On lorry', yard: 'In the yard', out: 'Left', issued: 'Unpaid', paid: 'Paid' }, size: { '20 kaki': '20 ft', '40 kaki': '40 ft', 'Tank ISO': 'ISO tank' }, in_source: SRC, out_source: SRC };
 
 const text = (v, max = 80) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max);
 const nameText = (v) => text(v).replace(/\s+/g, ' ');
@@ -37,10 +35,9 @@ const dayStart = (s, plus = 0) => {
   return new Date(+m[1], m[2] - 1, +m[3] + plus).getTime();
 };
 
-function validateConfig(c) {
+function validateSignal(c) {
   const oneOf = (v, list, label) => { need(list.includes(v), `${label} is not valid`); return v; };
   const out = {
-    company: text(c.company, 120) || DEFAULTS.company, system: text(c.system, 40) || DEFAULTS.system, address: text(c.address, 240),
     source: oneOf(c.source, ['sim', 'serial', 'tcp'], 'Connection'),
     serialPath: text(c.serialPath, 200), baudRate: numberIn(c.baudRate, 300, 921600, 'Baud rate', true),
     dataBits: oneOf(Number(c.dataBits), [7, 8], 'Data bits'), parity: oneOf(c.parity, ['none', 'even', 'odd'], 'Parity'),
@@ -50,7 +47,7 @@ function validateConfig(c) {
     pollCommand: String(c.pollCommand ?? '').slice(0, 60), pollMs: numberIn(c.pollMs, 100, 10000, 'Request interval'),
     stableMs: numberIn(c.stableMs, 1000, 30000, 'Stable time (ms)'), tolerance: numberIn(c.tolerance, 0, 1000, 'Tolerance'),
     minWeight: numberIn(c.minWeight, 1, 100000, 'Minimum weight'), capacity: numberIn(c.capacity, 1, 1000000, 'Capacity'),
-    staleMs: numberIn(c.staleMs, 500, 15000, 'Signal lost time (ms)'), tareLimit: numberIn(c.tareLimit, 10, 20000, 'Empty weight difference'),
+    staleMs: numberIn(c.staleMs, 500, 15000, 'Signal lost time (ms)'),
   };
   need(out.source !== 'serial' || out.serialPath, 'Choose a serial port');
   need(out.source !== 'tcp' || out.tcpHost, 'Enter the IP address');
@@ -61,51 +58,83 @@ function validateConfig(c) {
 
 function createApp({ dir }) {
   const store = new Store(dir);
-  let config = store.config();
-  const engine = new WeightEngine(config);
-  const reader = new Reader();
-  const clients = new Set();
-  // Kunci: satu rekod bagi setiap kali kenderaan naik. Disimpan supaya kekal selepas restart.
-  let lock = store.kv('lock');
+  let config = store.config(), detecting = false, closed = false;
+  const units = new Map(), clients = new Set(), exposed = !['127.0.0.1', 'localhost', '::1'].includes(process.env.HOST || '127.0.0.1');
+  const unit = (id) => { const u = units.get(Number(id)) || (id == null || id === '' ? units.values().next().value : null); if (!u) throw new AppError(404, 'not_found', 'Weighbridge not found'); return u; };
+  const allSim = () => [...units.values()].every((u) => u.config.source === 'sim');
+  // Hidupkan, kemas kini atau hentikan setiap weighbridge mengikut database.
+  function sync() {
+    const rows = store.scales();
+    for (const [id, u] of units) if (!rows.some((r) => r.id === id)) { u.close(); units.delete(id); }
+    for (const r of rows) { const u = units.get(r.id); if (u) u.configure(r); else units.set(r.id, new Scale(r, store, () => ({ url: config.plateUrl, token: config.plateToken }))); }
+    rules();
+  }
+  const rules = () => { store.rules = { withSim: allSim(), tareLimit: config.tareLimit, limits: { lori: config.limitLori, tank: config.limitTank, container: config.limitContainer }, overAdmin: config.overAdmin, slotMinutes: config.slotMinutes, slotMax: config.slotMax, hook: config.hookUrl, mailSlips: config.mailSlips && !!config.smtpHost }; };
 
-  let detecting = false, closed = false;
-  const setLock = (id) => { lock = id; store.setKv('lock', id); };
-  const snapshot = () => {
-    const s = engine.state(Date.now());
-    if (s.status === 'ready' && lock) s.status = 'locked';
-    return { ...s, message: WHY[s.status] || 'The weight is stable', source: config.source, link: { ...reader.info }, good: reader.decoder?.good ?? 0, bad: reader.decoder?.bad ?? 0 };
+  // Paparan luar: hanya berat, arahan dan plat yang dipanggil. Tiada butiran lain.
+  const shown = (u, s) => {
+    const t = s.status === 'locked' ? store.get('SELECT plate,over_by FROM tickets WHERE id=?', u.lock) : null;
+    return { status: s.status, value: s.value, plate: t?.plate || s.plate?.text || '', over: !!t?.over_by, name: u.row.name, company: config.company, next: config.modQueue ? store.all("SELECT plate,no,status FROM bookings WHERE site=? AND status IN ('called','waiting') ORDER BY status='called' DESC, CASE WHEN status='called' THEN -called_at ELSE arrived_at END LIMIT 6", u.row.site) : [] };
   };
-  reader.on('reading', (r) => {
-    engine.push(r, Date.now());
-    if (lock) { const s = engine.state(Date.now()); if (s.status === 'low') setLock(null); }
-  });
-  const rules = () => { store.rules = { withSim: config.source === 'sim', tareLimit: config.tareLimit }; };
-  const apply = () => { rules(); engine.configure(config); reader.start(config); };
-
   const broadcast = setInterval(() => {
-    if (!clients.size) return;
-    const msg = `data: ${JSON.stringify(snapshot())}\n\n`;
-    for (const c of clients) {
-      if (!store.session(c.token)) { c.res.end(); clients.delete(c); } else if (c.res.writableLength < 65536) c.res.write(msg);
+    for (const u of units.values()) {
+      const s = u.tick(), mine = [...clients].filter((c) => c.unit === u.id); if (!mine.length) continue;
+      const msg = `data: ${JSON.stringify(s)}\n\n`, pub = mine.some((c) => c.key) ? `data: ${JSON.stringify(shown(u, s))}\n\n` : '';
+      for (const c of mine) {
+        if (c.key ? c.key !== u.row.display_key : !store.session(c.token)) { c.res.end(); clients.delete(c); } else if (c.res.writableLength < 65536) c.res.write(c.key ? pub : msg);
+      }
     }
+    for (const c of clients) if (!units.has(c.unit)) { c.res.end(); clients.delete(c); }
   }, 200);
-  const backup = () => { try { store.backup(); } catch (e) { console.error('Backup failed:', e.message); } };
+
+  // Backup setiap hari pada PC ini, kemudian salinannya ke lokasi lain.
+  const day = () => new Date().toLocaleDateString('sv-SE').replace(/-/g, '');
+  async function cloudBackup(now) {
+    if (config.cloud === 'off') { if (now) throw new Error('Choose a backup location first'); return null; }
+    const last = store.kv('cloud') || {}, c = config; if (!now && last.day === day()) return last;
+    try {
+      const data = await pack(fs.readFileSync(store.backup(now)), c.backupPass); await put(c, nameOf(day(), c.backupPass), data);
+      if (closed) return null;
+      const ok = { day: day(), at: Date.now(), size: data.length }; store.setKv('cloud', ok); return ok;
+    } catch (e) { if (!closed) store.setKv('cloud', { ...last, error: reason(e), error_at: Date.now() }); throw e; }
+  }
+  const backup = () => { try { store.backup(); store.prunePhotos(config.photoDays); store.pruneJobs(); } catch (e) { console.error('Backup failed:', e.message); } cloudBackup().catch((e) => console.error('Cloud backup failed:', reason(e))); };
   backup();
   const backupTimer = setInterval(backup, 3600e3);
+  // Laporan harian, dan kerja emel atau webhook yang menunggu.
+  let working = false;
+  const work = setInterval(async () => {
+    if (working) return; working = true;
+    try {
+      const now = new Date(), hm = now.toTimeString().slice(0, 5);
+      if (config.reportTo && config.smtpHost && hm >= config.reportTime && store.kv('reportDay') !== day()) {
+        store.setKv('reportDay', day()); const from = new Date(now).setHours(0, 0, 0, 0);
+        for (const to of config.reportTo.split(/[,;\s]+/).filter(Boolean)) store.addJob('report', to, { from, to: from + 864e5 });
+      }
+      for (let j; !closed && (j = store.nextJob());) { let err = null; try { await runJob(store, config, j); } catch (e) { err = reason(e); } if (!closed) store.jobDone(j, err); }
+    } catch (e) { if (!closed) console.error('Sending:', e.message); } finally { working = false; }
+  }, 2000);
 
   // Berat sentiasa diambil daripada engine di server. Browser hanya hantar nilai yang operator nampak.
   function capture(body, user) {
+    const u = unit(body.scale), { config: c } = u;
     if (body.manual) {
       need(user.role === 'admin', 'Only an admin can enter a manual weight');
-      const reason = text(body.manual.reason, 200);
-      need(reason.length >= 5, 'Enter why the weight is entered manually');
-      return { value: numberIn(body.manual.weight, config.minWeight, config.capacity, 'Weight'), source: 'manual', raw: reason };
+      const why = text(body.manual.reason, 200);
+      need(why.length >= 5, 'Enter why the weight is entered manually');
+      return { value: numberIn(body.manual.weight, c.minWeight, c.capacity, 'Weight'), source: 'manual', raw: why, scale: u.id };
     }
-    const s = snapshot();
+    const s = u.snapshot();
     if (s.status !== 'ready') throw new AppError(409, s.status, s.message);
     if (s.value !== body.seen) throw new AppError(409, 'changed', 'The weight changed while saving. Check it and try again.');
-    return { value: s.value, source: config.source, raw: s.raw };
+    return { value: s.value, source: c.source, raw: s.raw, scale: u.id };
   }
+
+  // Kunci disimpan dalam transaksi yang sama dengan rekod. Gambar diambil selepasnya tanpa menunggu.
+  const hold = (w) => (id) => { if (w.source !== 'manual') store.setKv(unit(w.scale).key, id); };
+  const saved = (w, t, stage) => { const u = unit(w.scale); if (w.source !== 'manual') u.lock = t.id; u.photos(t.id, stage).catch((e) => console.error('Pictures:', e.message)); return t; };
+  const release = (id) => { for (const u of units.values()) if (u.lock === id) u.setLock(null); };
+  const extra = (body) => ({ ...(body.order_id !== undefined ? { order_id: body.order_id ? numberIn(body.order_id, 1, 1e12, 'Order', true) : null } : {}), ...(body.do_weight !== undefined && body.do_weight !== '' ? { do_weight: numberIn(body.do_weight, 0, 200000, 'Weight on the DO') } : {}) });
 
   const fails = new Map();
   const cookie = (t, age) => `wb=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}`;
@@ -120,7 +149,7 @@ function createApp({ dir }) {
   function visitFields(body) {
     const f = { id: body.id ? numberIn(body.id, 1, 1e12, 'Ticket', true) : null, plate: text(body.plate, 20).toUpperCase().replace(/\s+/g, ''), product: '' };
     for (const k of ['party', 'driver', 'do_no']) f[k] = nameText(body[k]);
-    f.remarks = text(body.remarks, 240); f.driver_off = !!body.driver_off;
+    f.remarks = text(body.remarks, 240); f.driver_off = !!body.driver_off; Object.assign(f, extra(body));
     need(/^[A-Z0-9-]{2,}$/.test(f.plate), 'Enter a valid plate number');
     need(Array.isArray(body.units) && body.units.length <= 5, 'The container list is not valid');
     f.units = body.units.map((u) => ({ kind: u?.kind === 'trailer' ? 'trailer' : 'container', number: text(u?.number, 20).toUpperCase().replace(/[^A-Z0-9-]/g, ''), size: text(u?.size, 12), state: u?.state, product: nameText(u?.product) }));
@@ -133,8 +162,14 @@ function createApp({ dir }) {
     return f;
   }
 
+  // Nama pesanan dan weighbridge bagi satu tiket, serta beza daripada berat pada DO.
+  const ticketExtra = (id) => { const t = store.ticket(id), name = (n) => { const s = store.get('SELECT name,site FROM scales WHERE id=?', n); return s ? [s.name, s.site].filter(Boolean).join(', ') : ''; }, one = store.get('SELECT COUNT(*) n FROM scales').n < 2;
+    return { order_no: t.order_id ? store.get('SELECT no FROM orders WHERE id=?', t.order_id)?.no ?? '' : '', in_scale_name: one ? '' : name(t.in_scale), out_scale_name: one || !t.out_scale ? '' : name(t.out_scale), do_limit: config.doLimit, contact: store.get('SELECT phone,email FROM parties WHERE name=?', t.party) || {} }; };
+  const more = moreRoutes({ store, units, unit, sync, cloudBackup, text, nameText, plateText, need, numberIn, dayStart, get config() { return config; } });
+
   const routes = {
-    'GET /api/me': { open: true, fn: ({ user }) => ({ user: user || null, setup: !store.get('SELECT 1 FROM users'), company: config.company, system: config.system }) },
+    ...more.routes,
+    'GET /api/me': { open: true, fn: ({ user }) => ({ user: user || null, setup: !store.get('SELECT 1 FROM users'), company: config.company, system: config.system, currency: config.currency, ...(user ? { do_limit: config.doLimit, mods: { queue: config.modQueue, orders: config.modOrders, invoices: config.modInvoices }, scales: store.scales().map((s) => ({ id: s.id, name: s.name, site: s.site, barrier: !!s.io.open, reads: !!config.plateUrl && s.cameras.some((c) => c.plate) })), mail: !!config.smtpHost && !!config.mailFrom } : {}) }) },
     'POST /api/setup': { open: true, fn: ({ body, res }) => {
       if (store.get('SELECT 1 FROM users')) throw new AppError(403, 'done', 'Setup is already done');
       const f = { ...userFields(body), role: 'admin' };
@@ -160,36 +195,30 @@ function createApp({ dir }) {
     'POST /api/logout': { fn: ({ token, res }) => { store.logout(token); res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true }; } },
     'GET /api/open': { fn: () => store.all("SELECT t.*, (SELECT COUNT(*) FROM weighings w WHERE w.ticket_id=t.id AND w.void=0) times FROM tickets t WHERE status='open' ORDER BY in_at") },
     'GET /api/suggest': { fn: () => store.suggestions() },
-    'GET /api/plate': { fn: ({ q }) => store.get("SELECT vehicle,type,party,product,driver FROM tickets WHERE plate=? AND status<>'void' ORDER BY id DESC", plateText(q.get('plate')))
+    'GET /api/plate': { fn: ({ q }) => store.waitingFor(plateText(q.get('plate'))) || store.get("SELECT vehicle,type,party,product,driver FROM tickets WHERE plate=? AND status<>'void' ORDER BY id DESC", plateText(q.get('plate')))
       || store.get("SELECT vehicle,'receive' type,party,'' product,'' driver FROM lorries WHERE plate=?", plateText(q.get('plate'))) || null },
     'POST /api/weigh-in': { fn: ({ body, user }) => {
       const f = { vehicle: body.vehicle || 'lori', type: body.type, plate: text(body.plate, 20).toUpperCase().replace(/\s+/g, '') };
       for (const k of ['party', 'product', 'driver', 'do_no']) f[k] = nameText(body[k]);
-      f.remarks = text(body.remarks, 240); f.driver_off = !!body.driver_off;
+      f.remarks = text(body.remarks, 240); f.driver_off = !!body.driver_off; Object.assign(f, extra(body));
       need(/^[A-Z0-9-]{2,}$/.test(f.plate), 'Enter a valid plate number');
       need(['lori', 'tank'].includes(f.vehicle), 'Choose the vehicle type');
       need(['receive', 'dispatch'].includes(f.type), 'Choose delivery or collection');
       const w = capture(body, user);
-      const t = store.weighIn(f, w, user, (id) => { if (w.source !== 'manual') store.setKv('lock', id); }, body.confirm === true);
-      if (w.source !== 'manual') lock = t.id;
-      return t;
+      return saved(w, store.weighIn(f, w, user, hold(w), body.confirm === true), 'in');
     } },
     'POST /api/weigh-out': { fn: ({ body, user }) => {
       const w = capture(body, user);
-      const t = store.weighOut(numberIn(body.id, 1, 1e12, 'Ticket', true), { do_no: text(body.do_no), remarks: text(body.remarks, 240), driver: text(body.driver), driver_off: !!body.driver_off }, w, user, body.confirm === true,
-        (id) => { if (w.source !== 'manual') store.setKv('lock', id); });
-      if (w.source !== 'manual') lock = t.id;
-      return t;
+      return saved(w, store.weighOut(numberIn(body.id, 1, 1e12, 'Ticket', true), { do_no: text(body.do_no), remarks: text(body.remarks, 240), driver: text(body.driver), driver_off: !!body.driver_off, ...extra(body) }, w, user, body.confirm === true, hold(w)), 'out');
     } },
     'POST /api/weigh-container': { fn: ({ body, user }) => {
       const f = visitFields(body), w = capture(body, user);
-      const t = store.weighContainer(f, w, user, { confirm: body.confirm === true, limit: Math.max(100, config.tolerance * 5) }, (id) => { if (w.source !== 'manual') store.setKv('lock', id); });
-      if (w.source !== 'manual') lock = t.id;
-      return t;
+      const t = store.weighContainer(f, w, user, { confirm: body.confirm === true, limit: Math.max(100, unit(w.scale).config.tolerance * 5) }, hold(w));
+      return saved(w, t, t.weighings.length);
     } },
     // Kiraan sebelum simpan. Tiada apa direkod; ralat dipulangkan sebagai teks.
     'POST /api/preview': { fn: ({ body, user }) => {
-      try { return store.preview(visitFields(body), { value: numberIn(body.weight, 1, 1000000, 'Weight'), source: config.source }, user); } catch (e) {
+      try { return store.preview(visitFields(body), { value: numberIn(body.weight, 1, 1000000, 'Weight'), source: unit(body.scale).config.source, scale: unit(body.scale).id }, user); } catch (e) {
         if (e instanceof AppError) return { problem: e.message };
         throw e;
       }
@@ -197,7 +226,7 @@ function createApp({ dir }) {
     'POST /api/finish': { fn: ({ body, user }) => store.finish(numberIn(body.id, 1, 1e12, 'Ticket', true), user, body.confirm === true) },
     'POST /api/undo-weighing': { admin: true, fn: ({ body, user }) => {
       const t = store.undoWeighing(numberIn(body.id, 1, 1e12, 'Ticket', true), user);
-      if (lock === t.id) setLock(null);
+      release(t.id);
       return t;
     } },
     'GET /api/drivers': { fn: () => store.drivers() },
@@ -210,7 +239,7 @@ function createApp({ dir }) {
       if (body.weight != null && body.weight !== '') f.weight = Math.round(numberIn(body.weight, 30, 250, 'Driver weight (kg)') * 10) / 10;
       return store.saveDriver(f, user);
     } },
-    'GET /api/boxes': { fn: ({ q }) => store.boxes(q.get('view') === 'out' ? 'out' : 'yard', text(q.get('q'))) },
+    'GET /api/boxes': { fn: ({ q }) => store.boxes(q.get('view') === 'out' ? 'out' : 'yard', text(q.get('q')), 200, store.scaleIds(q.get('at'))) },
     'POST /api/box': { fn: ({ body, user }) => {
       const id = numberIn(body.id, 1, 1e12, 'Kontena', true);
       if (body.empty != null || body.removed != null) need(user.role === 'admin', 'Admins only');
@@ -223,14 +252,15 @@ function createApp({ dir }) {
       const reason = text(body.reason, 200);
       need(reason.length >= 5, 'Enter why it is voided');
       const t = store.voidTicket(numberIn(body.id, 1, 1e12, 'Ticket', true), reason, user);
-      if (lock === t.id) setLock(null); // salah rekod: benarkan timbang semula tanpa turun
+      release(t.id); // salah rekod: benarkan timbang semula tanpa turun
       return t;
     } },
-    'GET /api/tickets': { fn: ({ q }) => store.search({ ...filter(q), withSim: config.source === 'sim', limit: 100, offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
-    'GET /api/summary': { fn: ({ q }) => store.summary(numberIn(q.get('days'), 1, 90, 'Period', true), config.source === 'sim') },
-    'GET /api/ticket': { fn: ({ q }) => ({ ...store.visit(numberIn(q.get('id'), 1, 1e12, 'Ticket', true)), edits: store.edits(Number(q.get('id'))), company: config.company, address: config.address }) },
+    'GET /api/tickets': { fn: ({ q }) => store.search({ ...filter(q), withSim: allSim(), limit: 100, offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
+    'GET /api/summary': { fn: ({ q }) => store.summary(numberIn(q.get('days'), 1, 90, 'Period', true), allSim(), store.scaleIds(q.get('at'))) },
+    'GET /api/ticket': { fn: ({ q }) => ({ ...store.visit(numberIn(q.get('id'), 1, 1e12, 'Ticket', true)), edits: store.edits(Number(q.get('id'))), photos: store.photos(Number(q.get('id'))), ...ticketExtra(Number(q.get('id'))), company: config.company, address: config.address }) },
     'POST /api/ticket-edit': { fn: ({ body, user }) => {
       const f = { plate: plateText(body.plate), party: nameText(body.party), product: nameText(body.product), type: body.type, do_no: text(body.do_no), remarks: text(body.remarks, 240), reason: text(body.reason, 200) };
+      Object.assign(f, extra(body), body.do_weight === '' ? { do_weight: null } : {});
       need(/^[A-Z0-9-]{2,}$/.test(f.plate), 'Enter a valid plate number');
       need(body.type == null || ['receive', 'dispatch'].includes(f.type), 'Choose delivery or collection');
       need(body.boxes == null || (Array.isArray(body.boxes) && body.boxes.length <= 20), 'The container list is not valid');
@@ -238,12 +268,12 @@ function createApp({ dir }) {
       return store.editTicket(numberIn(body.id, 1, 1e12, 'Ticket', true), f, user);
     } },
     // light=1: tanpa sejarah berat, untuk borang timbang
-    'GET /api/lists': { fn: ({ q }) => ({ limit: config.tareLimit, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party'), product: store.names('product'), apart: store.apart() }) },
+    'GET /api/lists': { fn: ({ q }) => ({ limit: config.tareLimit, max: store.rules.limits, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party'), product: store.names('product'), apart: store.apart() }) },
     'POST /api/lorry': { admin: true, fn: ({ body, user }) => {
       const id = body.id ? numberIn(body.id, 1, 1e12, 'Lorry', true) : null;
       if (id && body.remove) return store.saveLorry({ id, remove: true }, user);
       if (id && body.active != null) return store.saveLorry({ id, active: !!body.active }, user);
-      const f = { id, plate: plateText(body.plate), vehicle: body.vehicle, party: nameText(body.party), tare: body.tare == null || body.tare === '' ? null : numberIn(body.tare, 100, 60000, 'Empty weight') };
+      const f = { id, plate: plateText(body.plate), vehicle: body.vehicle, party: nameText(body.party), tare: body.tare == null || body.tare === '' ? null : numberIn(body.tare, 100, 60000, 'Empty weight'), max_gross: body.max_gross == null || body.max_gross === '' ? null : numberIn(body.max_gross, 500, 200000, 'Load limit') };
       need(id || /^[A-Z0-9-]{2,}$/.test(f.plate), 'Enter a valid plate number');
       need(['lori', 'container', 'tank'].includes(f.vehicle), 'Choose the vehicle type');
       return store.saveLorry(f, user);
@@ -253,20 +283,29 @@ function createApp({ dir }) {
       const f = { id: body.id ? numberIn(body.id, 1, 1e12, 'Name', true) : null, confirm: body.confirm === true };
       if (f.id && body.remove) f.remove = true; else if (f.id && body.active != null) f.active = !!body.active;
       else { f.name = nameText(body.name); need(f.name.length >= 2, 'Enter a name'); }
+      if (f.name && body.kind === 'party' && body.phone !== undefined) f.contact = { address: text(body.address, 240), phone: text(body.phone, 40), email: text(body.email, 120) };
       return store.saveName(body.kind, f, user);
     } },
     'POST /api/keep-both': { admin: true, fn: ({ body }) => {
       need(['party', 'product'].includes(body.kind), 'The list is not valid');
       return store.keepBoth(body.kind, nameText(body.a), nameText(body.b));
     } },
-    'GET /api/audit': { admin: true, fn: ({ q }) => store.history({ q: text(q.get('q')), from: dayStart(q.get('from')), to: dayStart(q.get('to'), 1), group: ['weigh', 'fix', 'lists', 'admin'].includes(q.get('group')) ? q.get('group') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
-    'GET /api/config': { admin: true, fn: () => ({ config, protocols: Object.entries(PROTOCOLS).map(([key, p]) => ({ key, label: p.label })) }) },
+    'GET /api/audit': { admin: true, fn: ({ q }) => store.history({ q: text(q.get('q')), from: dayStart(q.get('from')), to: dayStart(q.get('to'), 1), group: ['weigh', 'fix', 'lists', 'office', 'admin'].includes(q.get('group')) ? q.get('group') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
+    'GET /api/config': { admin: true, fn: ({ q }) => {
+      const s = store.scale(unit(q.get('scale')).id);
+      return { config: { ...more.safe(config), ...s.config }, has: more.has(config), scale: more.scaleOut(s), scales: store.scales(true).map(more.scaleOut), lan: more.lan(), exposed, protocols: Object.entries(PROTOCOLS).map(([key, p]) => ({ key, label: p.label })) };
+    } },
+    // Satu borang boleh menghantar tetapan umum, signal, atau kedua-duanya.
     'POST /api/config': { admin: true, fn: ({ body, user }) => {
       if (detecting) throw new AppError(409, 'busy', 'Detection is already running. Please wait.');
-      const next = validateConfig({ ...config, ...body });
-      store.tx(() => { store.setKv('config', next); store.audit(user.username, 'config', null, { changes: store.changes(config, next) }); });
-      config = next;
-      apply();
+      const { scale, ...given } = body, wide = Object.keys(given).some((k) => k in DEFAULTS && !more.SIGNAL.includes(k)), sig = Object.keys(given).some((k) => more.SIGNAL.includes(k));
+      const u = unit(scale), signal = sig ? validateSignal({ ...u.config, ...given }) : null;
+      if (signal?.source === 'serial') need(![...units.values()].some((x) => x !== u && x.config.source === 'serial' && x.config.serialPath.toLowerCase() === signal.serialPath.toLowerCase()), 'Another weighbridge already uses this serial port');
+      const c = { ...config, ...given };
+      const next = wide ? { company: text(c.company, 120) || DEFAULTS.company, system: text(c.system, 40) || DEFAULTS.system, address: text(c.address, 240), tareLimit: numberIn(c.tareLimit, 10, 20000, 'Empty weight difference'), ...more.general(c, given, config) } : null;
+      if (next) { store.tx(() => { store.setKv('config', next); store.audit(user.username, 'config', null, { changes: more.mask(store.changes(config, next)) }); }); config = store.config(); }
+      if (signal) store.saveScale(u.id, { config: signal }, user);
+      sync();
       return { ok: true };
     } },
     'GET /api/ports': { admin: true, fn: async () => {
@@ -274,7 +313,7 @@ function createApp({ dir }) {
       return list.map((p) => ({ path: p.path, name: p.friendlyName || p.manufacturer || '' }));
     } },
     'POST /api/autodetect': { admin: true, fn: async ({ body }) => {
-      const port = text(body.path, 200);
+      const port = text(body.path, 200), { reader } = unit(body.scale), id = unit(body.scale).id;
       need(port, 'Choose a serial port');
       if (detecting) throw new AppError(409, 'busy', 'Detection is already running. Please wait.');
       detecting = true;
@@ -282,16 +321,16 @@ function createApp({ dir }) {
       reader.info.connected = false;
       try { return await autodetect(serialListener(port)); } catch (e) {
         throw new AppError(409, 'port', `Can't open port ${port}. Make sure the cable is plugged in and no other program is using it. (${e.message})`);
-      } finally { detecting = false; if (!closed) reader.start(config); }
+      } finally { detecting = false; if (!closed && units.has(id)) reader.start(units.get(id).config); }
     } },
-    'GET /api/diagnose': { admin: true, fn: () => ({
+    'GET /api/diagnose': { admin: true, fn: ({ q }) => { const { reader } = unit(q.get('scale')); return {
       hex: reader.raw.subarray(-96).toString('hex').replace(/../g, '$& ').trim(),
       text: reader.raw.subarray(-240).toString('latin1').replace(/[^\x20-\x7e]/g, (c) => ({ '\r': '␍', '\n': '␊', '\x02': '␂', '\x03': '␃' }[c] || '·')),
       detected: detect(reader.raw),
-    }) },
+    }; } },
     'POST /api/simulate': { fn: ({ body }) => {
-      need(config.source === 'sim', 'The simulator is off');
-      reader.simulate(numberIn(body.weight, 0, config.capacity, 'Weight'));
+      const u = unit(body.scale); need(u.config.source === 'sim', 'The simulator is off');
+      u.reader.simulate(numberIn(body.weight, 0, u.config.capacity, 'Weight'));
       return { ok: true };
     } },
     'GET /api/users': { admin: true, fn: () => store.all('SELECT id,username,name,role,active FROM users ORDER BY name') },
@@ -316,19 +355,24 @@ function createApp({ dir }) {
       return { ok: true };
     } },
   };
-  const filter = (q) => ({ q: text(q.get('q')), from: dayStart(q.get('from')), to: dayStart(q.get('to'), 1), status: ['open', 'closed', 'void'].includes(q.get('status')) ? q.get('status') : '' });
+  const filter = (q) => ({ q: text(q.get('q')), from: dayStart(q.get('from')), to: dayStart(q.get('to'), 1), status: ['open', 'closed', 'void'].includes(q.get('status')) ? q.get('status') : '', ids: store.scaleIds(q.get('at')) });
 
   function boxesCsv(q, res) {
     sendCsv(q, res, 'containers.csv', [['Number', 'number'], ['Unit', 'kind'], ['Size', 'size'], ['Status', 'status'], ['Condition', 'state'], ['Purpose', 'type'], ['Company', 'party'], ['Product', 'product'], ['Empty weight (kg)', 'empty_w'], ['Manual empty weight (kg)', 'empty_manual'], ['Loaded weight (kg)', 'full_w'], ['Goods weight (kg)', 'net'],
-      ['Ticket in', 'in_no'], ['Lorry in', 'in_plate'], ['Time in', 'in_at'], ['Ticket out', 'out_no'], ['Lorry out', 'out_plate'], ['Time out', 'out_at'], ['Removal reason', 'removed'], ['Simulated', 'sim']], store.boxes('all', text(q.get('q')), -1));
+      ['Ticket in', 'in_no'], ['Lorry in', 'in_plate'], ['Time in', 'in_at'], ['Ticket out', 'out_no'], ['Lorry out', 'out_plate'], ['Time out', 'out_at'], ['Removal reason', 'removed'], ['Simulated', 'sim']], store.boxes('all', text(q.get('q')), -1, store.scaleIds(q.get('at'))));
   }
   function csv(q, res) {
     const cols = [['Ticket no.', 'ticket_no'], ['Status', 'status'], ['Vehicle', 'vehicle'], ['Purpose', 'type'], ['Plate', 'plate'], ['Customer/Supplier', 'party'], ['Product', 'product'], ['Driver', 'driver'], ['DO no.', 'do_no'],
       ['Time in', 'in_at'], ['Weight in (kg)', 'in_weight'], ['Source in', 'in_source'], ['Operator in', 'in_by'], ['Time out', 'out_at'], ['Weight out (kg)', 'out_weight'], ['Source out', 'out_source'], ['Operator out', 'out_by'],
-      ['Gross (kg)', 'gross'], ['Tare (kg)', 'tare'], ['Net (kg)', 'net'], ['Notes', 'remarks'], ['Driver weight in (kg)', 'in_dw'], ['Driver out', 'out_driver'], ['Driver weight out (kg)', 'out_dw'], ['Void reason', 'void_reason']];
+      ['Gross (kg)', 'gross'], ['Tare (kg)', 'tare'], ['Net (kg)', 'net'], ['Notes', 'remarks'], ['Driver weight in (kg)', 'in_dw'], ['Driver out', 'out_driver'], ['Driver weight out (kg)', 'out_dw'], ['Order', 'order_no'], ['Weight on the DO (kg)', 'do_weight'], ['Over the limit (kg)', 'over_by'], ['Weighbridge in', 'in_name'], ['Weighbridge out', 'out_name'], ['Void reason', 'void_reason']];
     const { rows } = store.search({ ...filter(q), limit: -1 });
+    const nos = new Map(store.all('SELECT id,no FROM orders').map((o) => [o.id, o.no])), names = new Map(store.scales(true).map((x) => [x.id, x.name]));
     // Jenis urusan lori kontena direkod pada setiap kontena
-    sendCsv(q, res, 'weighbridge.csv', cols, rows.map((r) => (r.vehicle === 'container' ? { ...r, type: '' } : r)));
+    sendCsv(q, res, 'weighbridge.csv', cols, rows.map((r) => ({ ...r, order_no: nos.get(r.order_id) ?? null, in_name: names.get(r.in_scale) ?? null, out_name: names.get(r.out_scale) ?? null, ...(r.vehicle === 'container' ? { type: '' } : {}) })));
+  }
+  function invoicesCsv(q, res) {
+    const rows = store.all('SELECT i.no,i.type,i.status,i.party,i.at issued_at,i.due due_at,i.currency,i.tax_rate,i.tax,i.total,l.ticket_no,l.plate,l.unit,l.at line_at,l.product,l.net,l.price,l.amount FROM invoices i JOIN invoice_lines l ON l.invoice_id=i.id WHERE i.at>=? AND i.at<? ORDER BY i.id, l.rowid', dayStart(q.get('from')), dayStart(q.get('to'), 1));
+    sendCsv(q, res, 'invoices.csv', [['Invoice no.', 'no'], ['Purpose', 'type'], ['Status', 'status'], ['Company', 'party'], ['Date', 'issued_at'], ['Due', 'due_at'], ['Ticket no.', 'ticket_no'], ['Plate', 'plate'], ['Container', 'unit'], ['Time out', 'line_at'], ['Product', 'product'], ['Net (kg)', 'net'], ['Price per tonne', 'price'], ['Amount', 'amount'], ['Tax %', 'tax_rate'], ['Invoice tax', 'tax'], ['Invoice total', 'total'], ['Currency', 'currency']], rows);
   }
   function sendCsv(q, res, name, cols, rows) {
     const { L } = I18N.make(q.get('lang')), code = (k, v) => (CODES[k]?.[v] ? L(CODES[k][v]) : v);
@@ -343,10 +387,11 @@ function createApp({ dir }) {
     res.end('\ufeff' + [cols.map((c) => L(c[0])).join(','), ...rows.map((r) => cols.map(([, k]) => cell(r[k], k)).join(','))].join('\r\n'));
   }
 
-  async function readBody(req) {
-    need(/^application\/json/.test(req.headers['content-type'] || ''), 'JSON is required');
-    const parts = []; let n = 0;
-    for await (const c of req) { n += c.length; if (n > 65536) throw new AppError(413, 'big', 'Too much data'); parts.push(c); }
+  async function readBody(req, any) {
+    if (!any) need(/^application\/json/.test(req.headers['content-type'] || ''), 'JSON is required');
+    const parts = [], max = any ? 6 << 20 : 262144; let n = 0;
+    for await (const c of req) { n += c.length; if (n > max) throw new AppError(413, 'big', 'Too much data'); parts.push(c); }
+    if (any) return Buffer.concat(parts);
     let b; try { b = JSON.parse(Buffer.concat(parts).toString()); } catch { /* bawah */ }
     need(b && typeof b === 'object', 'The JSON is not valid');
     return b;
@@ -366,6 +411,16 @@ function createApp({ dir }) {
         return res.end(fs.readFileSync(file));
       }
       res.setHeader('Cache-Control', 'no-store');
+      if (url.pathname.startsWith('/api/v1/')) {
+        const out = more.api({ method: req.method, path: url.pathname.slice(8), q: url.searchParams, body: req.method === 'POST' ? await readBody(req) : null, key: /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1] });
+        res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(out));
+      }
+      if (url.pathname === '/api/display') { // skrin luar: kunci dalam alamat, baca sahaja
+        const u = [...units.values()].find((x) => x.row.display_key === url.searchParams.get('key')); if (!u) throw new AppError(403, 'key', 'The key is not valid');
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const c = { res, key: u.row.display_key, unit: u.id }; clients.add(c); res.on('close', () => clients.delete(c));
+        return res.write(`data: ${JSON.stringify(shown(u, u.snapshot()))}\n\n`);
+      }
       const token = /(?:^|;\s*)wb=([0-9a-f]{64})/.exec(req.headers.cookie || '')?.[1];
       const user = store.session(token);
       const key = `${req.method} ${url.pathname}`;
@@ -373,17 +428,19 @@ function createApp({ dir }) {
       if (!user && !route?.open) throw new AppError(401, 'auth', 'Please log in');
       if (key === 'GET /api/stream') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        const c = { res, token };
+        const u = unit(url.searchParams.get('scale')), c = { res, token, unit: u.id };
         clients.add(c);
         res.on('close', () => clients.delete(c));
-        return res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+        return res.write(`data: ${JSON.stringify(u.snapshot())}\n\n`);
       }
       if (key === 'GET /api/export') return csv(url.searchParams, res);
       if (key === 'GET /api/export-boxes') return boxesCsv(url.searchParams, res);
+      if (key === 'GET /api/export-invoices') { if (user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only'); return invoicesCsv(url.searchParams, res); }
       if (!route) throw new AppError(404, 'not_found', 'Not found');
       if (route.admin && user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only');
-      const body = req.method === 'POST' ? await readBody(req) : null;
-      const out = await route.fn({ req, res, body, user, token, q: url.searchParams });
+      const body = req.method === 'POST' ? await readBody(req, route.anyBody) : null;
+      const out = await route.fn({ req, res, body, buffer: body, user, token, q: url.searchParams });
+      if (out?.raw) { res.writeHead(200, { 'Content-Type': out.type, ...(out.cache ? { 'Cache-Control': 'private, max-age=86400' } : {}), ...(out.name ? { 'Content-Disposition': `inline; filename="${out.name.replace(/[^\w.-]/g, '_')}"` } : {}) }); return res.end(out.raw); }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(out));
     } catch (e) {
@@ -394,10 +451,11 @@ function createApp({ dir }) {
     }
   });
 
-  apply();
-  return { server, store, reader, engine, snapshot, name: () => config.system, close() {
+  sync();
+  const first = () => units.values().next().value;
+  return { server, store, units, get reader() { return first().reader; }, get engine() { return first().engine; }, snapshot: () => first().snapshot(), name: () => config.system, close() {
     closed = true;
-    clearInterval(broadcast); clearInterval(backupTimer); reader.stop();
+    clearInterval(broadcast); clearInterval(backupTimer); clearInterval(work); for (const u of units.values()) u.close();
     for (const c of clients) c.res.end();
     server.close(); server.closeAllConnections(); store.db.close();
   } };

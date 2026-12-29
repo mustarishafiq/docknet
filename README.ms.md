@@ -10,6 +10,13 @@ Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian me
 - Lori, tank dan treler, dengan berat setiap kontena dan barang di dalamnya
 - Senarai yard untuk kontena dan badan yang ditinggalkan, boleh diambil oleh mana-mana lori
 - Berat pemandu setiap minggu, ditolak daripada berat lori
+- Giliran dengan slot masa, dan skrin luar yang memberitahu pemandu bila perlu masuk
+- Pesanan (PO/DO) dengan baki, dan amaran apabila lori melebihi had muatan
+- Kamera yang menyimpan gambar setiap timbangan dan mengisi plat
+- Lampu isyarat dan palang, melalui relay rangkaian
+- Harga, invois dan penyata pembekal, sebagai PDF, melalui emel atau WhatsApp
+- Beberapa weighbridge dan cawangan dalam satu sistem
+- [API dan webhook](docs/API.md) untuk sistem lain, dan backup disulitkan di luar PC
 - Senarai lori dengan berat kosong biasa, dan amaran apabila beratnya lari jauh
 - Senarai syarikat dan produk yang mencari ejaan berganda dan menggabungkannya
 - Pembetulan tiket tanpa menyentuh berat, dan rekod siapa buat apa
@@ -48,7 +55,7 @@ Sistem bermula dengan simulator. Untuk PC atau telefon lain dalam rangkaian yang
 ## Sambung indicator sebenar
 
 1. Pasang kabel serial/USB dan tetapkan output indicator kepada *continuous*. Tutup perisian lain yang menggunakan port COM yang sama.
-2. Buka **Tetapan > Indicator**, pilih **Indicator sebenar** dan port, kemudian tekan **Kesan tetapan automatik**.
+2. Buka **Tetapan > Weighbridge**, pilih **Indicator sebenar** dan port, kemudian tekan **Kesan tetapan automatik**.
 3. Bandingkan berat yang dijumpai dengan paparan indicator, kemudian tekan **Betul, guna tetapan ini**.
 
 Jika tidak dijumpai, buka **Tetapan serial manual** dan isi nilai daripada manual indicator. **Data mentah** menunjukkan apa yang diterima.
@@ -80,6 +87,36 @@ Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan
 - **Mungkin nama yang sama** menunjukkan nama yang serupa. Gabungan menukar semua tiket lama dan laporan kepada satu nama dan tidak boleh dibatalkan.
 - Operator boleh lihat senarai. Hanya admin boleh mengubahnya.
 
+## Beberapa weighbridge
+
+- Tambah di **Tetapan > Weighbridge**, setiap satu dengan indicator, kamera, lampu dan awalan tiket sendiri. Indicator mesti bersambung dengan PC yang menjalankan DockNet.
+- Lori boleh weigh in di satu weighbridge dan weigh out di weighbridge lain.
+- Isi **Cawangan** jika tempatnya berbeza. Giliran diasingkan mengikut cawangan, dan rekod serta ringkasan boleh ditapis.
+- Dua tapak yang berjauhan perlu DockNet masing-masing, kecuali isyarat serial indicator sampai ke PC yang sama (contohnya melalui penukar serial ke rangkaian dengan port COM maya).
+
+## Giliran dan pesanan
+
+- **Giliran:** tempah slot masa untuk lori, atau tekan **Lori sampai** untuk beri nombor. **Panggil** memaparkan nombor di skrin luar. Selepas weigh in, lori keluar daripada giliran.
+- **Pesanan:** pilih pesanan semasa weigh in. Halaman itu menunjukkan jumlah yang sudah dihantar dan bakinya. Isi berat pada DO untuk melihat bezanya.
+- **Had muatan:** tetapkan bagi setiap jenis kenderaan di **Tetapan > Umum**, atau bagi satu lori dalam **Senarai**. Had ialah untuk lori dan muatan sekali. Boleh tetapkan supaya hanya admin melepaskan lori yang lebih muatan.
+- Setiap modul boleh ditutup di **Tetapan > Umum**.
+
+## Kamera, lampu dan palang
+
+- **Kamera:** isi alamat snapshot (JPEG) di **Tetapan > Weighbridge**. Gambar disimpan dalam `data/photos` pada setiap timbangan.
+- **Bacaan plat** perlukan salah satu: kamera yang membaca plat sendiri dan menghantarnya kepada DockNet, atau servis pembaca plat seperti Plate Recognizer. Jika guna servis, gambar dihantar ke sana. Operator sentiasa boleh membetulkan plat.
+- **Lampu dan palang:** satu arahan setiap baris untuk relay rangkaian, `http://...` atau `modbus://alamat/unit/coil/on` (`on`, `off` atau `pulse`).
+- **DockNet hanya menghantar arahan buka. Palang mesti ada sensor keselamatan (loop atau photocell) dan pengawal sendiri supaya tidak menutup ke atas lori atau orang.**
+- **Skrin luar:** buka pautannya pada TV atau tablet. Ia menunjukkan berat, arahan kepada pemandu dan giliran seterusnya.
+
+## Harga, invois dan penghantaran
+
+- Tetapkan harga setan bagi setiap produk, bagi satu syarikat, atau pada pesanan. **Invois > Belum diinvois** mengumpulkan tiket yang belum masuk invois.
+- Invois yang sudah dikeluarkan kekal dengan harga dan cukainya. Jika salah, batalkan dan keluarkan yang baharu. Tiket dalam invois tidak boleh dibatalkan selagi invois itu belum dibatalkan.
+- Belian menjadi penyata pembekal untuk bayaran.
+- Invois ialah PDF. **Ia tidak dihantar ke MyInvois (e-Invois LHDN)**; guna sistem akaun anda untuk itu.
+- Emel perlukan server emel sendiri (SMTP) di **Tetapan > Penghantaran**. DockNet boleh mengemel slip apabila lori keluar dan laporan setiap hari. WhatsApp dibuka dengan butiran siap ditulis untuk dihantar.
+
 ## Pembetulan dan sejarah
 
 - **Betulkan butiran** pada tiket mengubah plat, urusan, syarikat, produk, nombor DO dan catatan. Berat, masa dan pemandu tidak boleh diubah: batalkan tiket dan timbang semula.
@@ -97,7 +134,17 @@ Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan
 
 ## Data
 
-Database: `data/weighbridge.db`. Backup harian: `data/backup/` (30 terakhir). Salin folder backup ke lokasi lain juga, kerana kerosakan disk akan melibatkan kedua-duanya.
+Database: `data/weighbridge.db`. Backup harian: `data/backup/` (30 terakhir).
+
+Sediakan salinan di luar PC di **Tetapan > Backup**: folder Google Drive, OneDrive atau rangkaian, storan S3 (Cloudflare R2, Backblaze B2, Wasabi, Amazon S3) atau WebDAV (Nextcloud). Dengan password backup, salinan disulitkan. Tanpa password itu ia tidak boleh dibuka, jadi simpan di tempat selamat. Gambar tidak termasuk dalam backup; salin `data/photos` sendiri jika perlu.
+
+Untuk pulihkan, hentikan DockNet dan jalankan ini dalam foldernya:
+
+```sh
+npm run restore -- fail-backup data/restored.db "password backup"
+```
+
+Kemudian tukar nama `data/weighbridge.db` untuk menyimpannya, padam `weighbridge.db-wal` dan `weighbridge.db-shm` jika ada, dan tukar nama `restored.db` kepada `weighbridge.db`. Mulakan DockNet semula.
 
 Test: `npm test`
 

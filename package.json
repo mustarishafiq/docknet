@@ -1,18 +1,20 @@
 {
   "name": "docknet",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "license": "MIT",
   "description": "Reads the weighbridge signal, waits for a stable weight, saves weigh in and weigh out",
   "main": "src/server.js",
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "restore": "node src/restore.js"
   },
   "engines": {
     "node": ">=22.13"
   },
   "dependencies": {
+    "nodemailer": "^11.4.1",
     "serialport": "^13.0.0"
   }
 }

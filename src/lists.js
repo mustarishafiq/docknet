@@ -1,15 +1,16 @@
 'use strict';
 // Senarai lori, syarikat dan produk, pembetulan tiket dan sejarah tindakan. Kaedah ini digabungkan ke dalam Store.
 const NAMES = {
-  party: { table: 'parties', uses: [['tickets', 'party'], ['boxes', 'party'], ['drivers', 'party'], ['lorries', 'party']] },
-  product: { table: 'products', uses: [['tickets', 'product'], ['boxes', 'product']] },
+  party: { table: 'parties', uses: [['tickets', 'party'], ['boxes', 'party'], ['drivers', 'party'], ['lorries', 'party'], ['orders', 'party'], ['bookings', 'party'], ['prices', 'party']] },
+  product: { table: 'products', uses: [['tickets', 'product'], ['boxes', 'product'], ['orders', 'product'], ['bookings', 'product'], ['prices', 'product']] },
 };
-const LIVE = { tickets: "status<>'void'", boxes: "status<>'void'", drivers: '1', lorries: '1' };
+const LIVE = { tickets: "status<>'void'", boxes: "status<>'void'", drivers: '1', lorries: '1', orders: '1', bookings: '1', prices: '1' };
 const GROUPS = {
   weigh: ['weigh_in', 'weigh_out', 'weigh_container', 'finish'],
   fix: ['ticket_edit', 'void', 'undo_weighing'],
-  lists: ['lorry', 'party', 'product', 'driver', 'box'],
-  admin: ['config', 'user_add', 'user_update', 'login'],
+  lists: ['lorry', 'party', 'product', 'driver', 'box', 'order', 'booking'],
+  office: ['price', 'invoice', 'send'],
+  admin: ['config', 'scale', 'barrier', 'api_key', 'user_add', 'user_update', 'login'],
 };
 const median = (list) => { const v = [...list].sort((a, b) => a - b), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
 const kg = (n) => (Math.round(n * 10) / 10).toLocaleString('en-US');
@@ -25,6 +26,7 @@ module.exports = (AppError) => ({
       CREATE INDEX IF NOT EXISTS tickets_plate ON tickets(plate);
       CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
       CREATE INDEX IF NOT EXISTS audit_ticket ON audit(ticket_id);`);
+    this.initOps(); this.initOffice();
     if (this.kv('lists')) return;
     this.tx(() => { // kali pertama: isi daripada tiket lama. Tiket itu sendiri tidak diubah.
       this.run(`INSERT OR IGNORE INTO lorries (plate,vehicle,party,auto) SELECT plate,vehicle,party,1 FROM tickets WHERE id IN (SELECT MAX(id) FROM tickets WHERE status<>'void' GROUP BY plate)`);
@@ -45,7 +47,7 @@ module.exports = (AppError) => ({
     this.run("INSERT INTO lorries (plate,vehicle,party,auto) VALUES (?,?,?,1) ON CONFLICT(plate) DO UPDATE SET party=CASE WHEN party='' THEN excluded.party ELSE party END", plate, vehicle, party);
   },
   prune() {
-    this.run("DELETE FROM lorries WHERE auto=1 AND tare IS NULL AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.plate=lorries.plate AND t.status<>'void')");
+    this.run("DELETE FROM lorries WHERE auto=1 AND tare IS NULL AND max_gross IS NULL AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.plate=lorries.plate AND t.status<>'void')");
     for (const { table, uses } of Object.values(NAMES)) this.run(`DELETE FROM ${table} WHERE auto=1 AND ${uses.map(([t, c]) => `NOT EXISTS (SELECT 1 FROM ${t} x WHERE x.${c}=${table}.name COLLATE NOCASE AND ${LIVE[t].replace('status', 'x.status')})`).join(' AND ')}`);
   },
 
@@ -79,7 +81,7 @@ module.exports = (AppError) => ({
       return { ...l, usual, history, visits: v?.n || 0, last: v?.last ?? null, off: usual != null && history.length > 0 && Math.abs(history[0].weight - usual) > this.rules.tareLimit };
     }).sort((a, b) => (b.last || 0) - (a.last || 0) || a.plate.localeCompare(b.plate));
   },
-  saveLorry({ id, plate, vehicle, party, tare, active, remove }, user) {
+  saveLorry({ id, plate, vehicle, party, tare, max_gross = null, active, remove }, user) {
     return this.tx(() => {
       const old = id ? this.get('SELECT * FROM lorries WHERE id=?', id) : null;
       if (id && !old) throw new AppError(404, 'not_found', 'Lorry not found');
@@ -95,9 +97,9 @@ module.exports = (AppError) => ({
       } else {
         party = this.known('party', party);
         if (!old && this.get('SELECT 1 FROM lorries WHERE plate=?', plate)) throw new AppError(409, 'exists', `${plate} is already in the list`);
-        if (old) this.run('UPDATE lorries SET vehicle=?,party=?,tare=?,auto=0 WHERE id=?', vehicle, party, tare, id);
-        else id = Number(this.run('INSERT INTO lorries (plate,vehicle,party,tare) VALUES (?,?,?,?)', plate, vehicle, party, tare).lastInsertRowid);
-        this.audit(user.username, 'lorry', null, { plate: old?.plate ?? plate, add: !old, changes: this.changes(old || { vehicle: '', party: '', tare: null }, { vehicle, party, tare }) });
+        if (old) this.run('UPDATE lorries SET vehicle=?,party=?,tare=?,max_gross=?,auto=0 WHERE id=?', vehicle, party, tare, max_gross, id);
+        else id = Number(this.run('INSERT INTO lorries (plate,vehicle,party,tare,max_gross) VALUES (?,?,?,?,?)', plate, vehicle, party, tare, max_gross).lastInsertRowid);
+        this.audit(user.username, 'lorry', null, { plate: old?.plate ?? plate, add: !old, changes: this.changes(old || { vehicle: '', party: '', tare: null, max_gross: null }, { vehicle, party, tare, max_gross }) });
       }
       return this.lorries().find((l) => l.id === id);
     });
@@ -113,7 +115,7 @@ module.exports = (AppError) => ({
     return this.all(`SELECT * FROM ${table}`).map((r) => ({ ...r, ...(n.get(r.name.toLowerCase()) || { tickets: 0, last: 0, used: false }) }))
       .sort((a, b) => b.last - a.last || a.name.localeCompare(b.name));
   },
-  saveName(kind, { id, name, active, remove, confirm }, user) {
+  saveName(kind, { id, name, active, remove, confirm, contact }, user) {
     const { table, uses } = NAMES[kind];
     return this.tx(() => {
       const old = id ? this.get(`SELECT * FROM ${table} WHERE id=?`, id) : null;
@@ -134,6 +136,7 @@ module.exports = (AppError) => ({
       if (!old) {
         if (other) throw new AppError(409, 'exists', `${other.name} is already in the list`);
         this.run(`INSERT INTO ${table} (name) VALUES (?)`, name);
+        if (contact) this.setContact(name, contact);
         this.audit(user.username, kind, null, { name, add: true });
         return { ok: true };
       }
@@ -142,11 +145,15 @@ module.exports = (AppError) => ({
       const to = into ? into.name : name;
       let n = 0;
       for (const [t, c] of uses) { const r = Number(this.run(`UPDATE ${t} SET ${c}=? WHERE ${c}=? COLLATE NOCASE`, to, old.name).changes); if (t === 'tickets') n = r; }
+      if (into && kind === 'party') for (const c of ['address', 'phone', 'email']) if (!into[c] && old[c]) this.run(`UPDATE parties SET ${c}=? WHERE id=?`, old[c], into.id);
       if (into) { this.run(`DELETE FROM ${table} WHERE id=?`, id); this.run(`UPDATE ${table} SET active=1,auto=0 WHERE id=?`, into.id); } else this.run(`UPDATE ${table} SET name=?,auto=0 WHERE id=?`, name, id);
-      this.audit(user.username, kind, null, { name: old.name, to, merge: !!into, tickets: n });
+      if (contact) this.setContact(to, contact);
+      if (old.name !== to || !contact) this.audit(user.username, kind, null, { name: old.name, to, merge: !!into, tickets: n });
+      else this.audit(user.username, kind, null, { name: old.name, contact: true });
       return { ok: true };
     });
   },
+  setContact(name, c) { this.run('UPDATE parties SET address=?,phone=?,email=?,auto=0 WHERE name=?', c.address, c.phone, c.email, name); },
   // Pasangan yang orang sudah sahkan memang berlainan, supaya tidak dicadangkan lagi.
   apart() { return this.kv('apart') || []; },
   keepBoth(kind, a, b) {
@@ -165,8 +172,10 @@ module.exports = (AppError) => ({
         if (user.role !== 'admin') throw new AppError(403, 'admin', 'Only an admin can correct a completed ticket');
         if (f.reason.length < 5) throw new AppError(400, 'invalid', 'Enter why the ticket is corrected');
       }
-      const next = { plate: f.plate, party: this.known('party', f.party), do_no: f.do_no, remarks: f.remarks, ...(c ? {} : { type: f.type, product: this.known('product', f.product) }) };
+      this.assertUnbilled(id, c ? this.ticketBoxes(id) : []);
+      const next = { plate: f.plate, ...(f.order_id !== undefined ? { order_id: f.order_id } : {}), ...(f.do_weight !== undefined ? { do_weight: f.do_weight } : {}), party: this.known('party', f.party), do_no: f.do_no, remarks: f.remarks, ...(c ? {} : { type: f.type, product: this.known('product', f.product) }) };
       const changes = this.changes(t, next);
+      if (changes.order_id && next.order_id) { const o = this.order(next.order_id); if (!c && o.type !== f.type) throw new AppError(409, 'order_type', `Order ${o.no} is for a ${o.type === 'receive' ? 'delivery' : 'collection'}`); }
       if (changes.plate && t.status === 'open') {
         const dup = this.get("SELECT ticket_no FROM tickets WHERE plate=? AND status='open'", f.plate);
         if (dup) throw new AppError(409, 'on_site', `${f.plate} is still on site (${dup.ticket_no}). Check the plate number.`);
@@ -182,10 +191,12 @@ module.exports = (AppError) => ({
           changes[b.number] = [b.product, product];
         }
       }
+      if (changes.order_id) { const no = (x) => (x ? this.get('SELECT no FROM orders WHERE id=?', x)?.no ?? null : null); changes.order = changes.order_id.map(no); delete changes.order_id; }
       if (!Object.keys(changes).length) throw new AppError(400, 'same', 'Nothing was changed');
       this.knownLorry(next.plate, t.vehicle, next.party);
       this.prune();
       this.audit(user.username, 'ticket_edit', id, { changes, reason: f.reason });
+      if (t.status === 'closed') this.event('ticket.corrected', () => this.publicTicket(id));
       return this.ticket(id);
     });
   },
