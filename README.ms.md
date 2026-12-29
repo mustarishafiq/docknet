@@ -10,6 +10,9 @@ Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian me
 - Lori, tank dan treler, dengan berat setiap kontena dan barang di dalamnya
 - Senarai yard untuk kontena dan badan yang ditinggalkan, boleh diambil oleh mana-mana lori
 - Berat pemandu setiap minggu, ditolak daripada berat lori
+- Senarai lori dengan berat kosong biasa, dan amaran apabila beratnya lari jauh
+- Senarai syarikat dan produk yang mencari ejaan berganda dan menggabungkannya
+- Pembetulan tiket tanpa menyentuh berat, dan rekod siapa buat apa
 - Tiket, slip cetak, CSV dan ringkasan harian, dalam English dan Melayu
 - Berfungsi tanpa internet, pada PC di sebelah weighbridge
 
@@ -67,6 +70,22 @@ Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan
 - Tiket menyimpan berat pemandu pada masa itu. Kemas kini mingguan tidak mengubah tiket lama atau lori yang masih di dalam.
 - Pemandu yang sama masuk dan keluar tidak mengubah berat barang. Jika pemandu bertukar atau turun, bezanya dikira.
 - Jika berat salah seorang pemandu belum ada, berat pemandu tidak ditolak langsung dan sistem memberi amaran apabila ia menjejaskan kiraan.
+
+## Senarai
+
+- **Lori**, **syarikat** dan **produk** diisi sendiri apabila lori ditimbang. Selepas naik taraf, senarai bermula dengan semua yang ada dalam tiket lama.
+- Berat kosong biasa ialah nilai tengah lima lawatan terakhir, selepas sekurang-kurangnya dua lawatan. Admin boleh daftarkan berat tetap. Bagi treler, ini berat kepala sahaja.
+- Jika berat kosong lari lebih 300 kg, sistem bertanya sebelum menyimpan. Had ini boleh ditukar di **Tetapan > Umum**.
+- Nama mengikut ejaan dalam senarai, jadi huruf besar atau jarak lebih tidak lagi mencipta syarikat kedua. Nama yang hampir sama ditunjuk semasa menaip.
+- **Mungkin nama yang sama** menunjukkan nama yang serupa. Gabungan menukar semua tiket lama dan laporan kepada satu nama dan tidak boleh dibatalkan.
+- Operator boleh lihat senarai. Hanya admin boleh mengubahnya.
+
+## Pembetulan dan sejarah
+
+- **Betulkan butiran** pada tiket mengubah plat, urusan, syarikat, produk, nombor DO dan catatan. Berat, masa dan pemandu tidak boleh diubah: batalkan tiket dan timbang semula.
+- Operator boleh betulkan tiket selagi lori masih di dalam. Tiket yang selesai perlu admin dan sebab.
+- Tiket ditanda **Dibetulkan** dan menyimpan nilai lama. Slip menunjukkan siapa yang membetulkan dan bila.
+- **Tetapan > Sejarah** (admin) menyenaraikan setiap timbangan, pembetulan, pembatalan, perubahan senarai, perubahan tetapan dan log masuk, dengan tapisan tarikh, jenis dan orang.
 
 ## Cara berat disahkan
 

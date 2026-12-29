@@ -20,7 +20,7 @@ test('pemegang nilai sama dalam kedua-dua bahasa', () => {
 });
 test('setiap mesej server ada terjemahan', () => {
   const { TR } = make('ms'), miss = [];
-  const src = read('src/server.js') + read('src/db.js') + read('src/reader.js');
+  const src = read('src/server.js') + read('src/db.js') + read('src/lists.js') + read('src/reader.js');
   const re = /(?:AppError\(\d+, [^,]+, |need\(.*?, |wrong\(|fail\(|out\.push\(|\? |: )(['`"])([A-Z$][^\n]*?[a-z.)][^\n]*?)\1\)?/g;
   for (const m of src.matchAll(re)) {
     const x = m[2].replace(/\$\{b\.empty_w[^}]*\}/, '').replace(/\$\{[^{}]*\}/g, 'X1');

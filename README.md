@@ -10,6 +10,9 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 - Lorries, tankers and trailers, with the weight of each container and the goods inside
 - A yard list of containers and chassis that were left behind, to be picked up by any lorry
 - Weekly driver weights, taken off the lorry weight
+- A list of lorries with their usual empty weight, and a warning when one is far off
+- Company and product lists that find spelling duplicates and merge them
+- Ticket corrections that never touch the weights, and a record of who did what
 - Tickets, printed slips, CSV and a daily summary, in English and Malay
 - Works without internet, on the PC next to the weighbridge
 
@@ -18,6 +21,8 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 | ![Weighing a container lorry, with the net weight of the goods](docs/images/trailer.webp) | ![Containers and a chassis in the yard, each with its weight](docs/images/yard.webp) |
 | **Drivers** | **Summary** |
 | ![Drivers with their latest weight and who is due](docs/images/drivers.webp) | ![Tonnes received and dispatched each day](docs/images/summary.webp) |
+| **Lists** | **Activity** |
+| ![Lorries with their usual empty weight, one of them unusual](docs/images/lists.webp) | ![Who weighed and corrected each ticket](docs/images/activity.webp) |
 
 <details>
 <summary>On a phone</summary>
@@ -82,6 +87,22 @@ Before real use, compare the system with the indicator display at several weight
 - A ticket keeps the driver's weight at that time. Weekly updates don't change old tickets or lorries still on site.
 - The same driver in and out doesn't change the goods weight. If the driver changes or gets out, the difference is accounted for.
 - If one driver's weight is missing, no driver weight is deducted, and the system warns when that affects the result.
+
+## Lists
+
+- **Lorries**, **companies** and **products** fill themselves as lorries are weighed. After an upgrade they start with everything in the old tickets.
+- The usual empty weight is the middle value of the last five visits, once there are two. An admin can register a fixed one instead. For a trailer it is the prime mover alone.
+- If the empty weight is more than 300 kg off, the system asks before saving. Change the limit in **Settings > General**.
+- Names follow the spelling in the list, so capital letters and extra spaces no longer create a second company. A name that looks like an existing one is pointed out while typing.
+- **Possible duplicates** shows names that look the same. Merging changes every old ticket and report to one name and can't be undone.
+- Operators can view the lists. Only an admin can change them.
+
+## Corrections and activity
+
+- **Correct details** on a ticket changes the plate, purpose, company, product, DO number and notes. Weights, times and driver can't be changed: void the ticket and weigh again.
+- An operator can correct a ticket while the lorry is on site. A completed ticket needs an admin and a reason.
+- The ticket is marked **Corrected** and keeps the old values. The slip shows who corrected it and when.
+- **Settings > Activity** (admin) lists every weighing, correction, void, list change, settings change and login, with filters by date, type and person.
 
 ## How a weight is confirmed
 

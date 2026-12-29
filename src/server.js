@@ -23,6 +23,8 @@ const CODES = { vehicle: { lori: 'Lorry', container: 'Trailer', tank: 'Tanker' }
   status: { open: 'On site', closed: 'Completed', void: 'Voided', truck: 'On lorry', yard: 'In the yard', out: 'Left' }, size: { '20 kaki': '20 ft', '40 kaki': '40 ft', 'Tank ISO': 'ISO tank' }, in_source: SRC, out_source: SRC };
 
 const text = (v, max = 80) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max);
+const nameText = (v) => text(v).replace(/\s+/g, ' ');
+const plateText = (v) => text(v, 20).toUpperCase().replace(/\s+/g, '');
 const need = (ok, msg) => { if (!ok) throw new AppError(400, 'invalid', msg); };
 const numberIn = (v, lo, hi, label, int) => {
   const n = v === '' || v == null ? NaN : Number(v);
@@ -48,7 +50,7 @@ function validateConfig(c) {
     pollCommand: String(c.pollCommand ?? '').slice(0, 60), pollMs: numberIn(c.pollMs, 100, 10000, 'Request interval'),
     stableMs: numberIn(c.stableMs, 1000, 30000, 'Stable time (ms)'), tolerance: numberIn(c.tolerance, 0, 1000, 'Tolerance'),
     minWeight: numberIn(c.minWeight, 1, 100000, 'Minimum weight'), capacity: numberIn(c.capacity, 1, 1000000, 'Capacity'),
-    staleMs: numberIn(c.staleMs, 500, 15000, 'Signal lost time (ms)'),
+    staleMs: numberIn(c.staleMs, 500, 15000, 'Signal lost time (ms)'), tareLimit: numberIn(c.tareLimit, 10, 20000, 'Empty weight difference'),
   };
   need(out.source !== 'serial' || out.serialPath, 'Choose a serial port');
   need(out.source !== 'tcp' || out.tcpHost, 'Enter the IP address');
@@ -77,7 +79,8 @@ function createApp({ dir }) {
     engine.push(r, Date.now());
     if (lock) { const s = engine.state(Date.now()); if (s.status === 'low') setLock(null); }
   });
-  const apply = () => { engine.configure(config); reader.start(config); };
+  const rules = () => { store.rules = { withSim: config.source === 'sim', tareLimit: config.tareLimit }; };
+  const apply = () => { rules(); engine.configure(config); reader.start(config); };
 
   const broadcast = setInterval(() => {
     if (!clients.size) return;
@@ -116,11 +119,11 @@ function createApp({ dir }) {
 
   function visitFields(body) {
     const f = { id: body.id ? numberIn(body.id, 1, 1e12, 'Ticket', true) : null, plate: text(body.plate, 20).toUpperCase().replace(/\s+/g, ''), product: '' };
-    for (const k of ['party', 'driver', 'do_no']) f[k] = text(body[k]);
+    for (const k of ['party', 'driver', 'do_no']) f[k] = nameText(body[k]);
     f.remarks = text(body.remarks, 240); f.driver_off = !!body.driver_off;
     need(/^[A-Z0-9-]{2,}$/.test(f.plate), 'Enter a valid plate number');
     need(Array.isArray(body.units) && body.units.length <= 5, 'The container list is not valid');
-    f.units = body.units.map((u) => ({ kind: u?.kind === 'trailer' ? 'trailer' : 'container', number: text(u?.number, 20).toUpperCase().replace(/[^A-Z0-9-]/g, ''), size: text(u?.size, 12), state: u?.state, product: text(u?.product) }));
+    f.units = body.units.map((u) => ({ kind: u?.kind === 'trailer' ? 'trailer' : 'container', number: text(u?.number, 20).toUpperCase().replace(/[^A-Z0-9-]/g, ''), size: text(u?.size, 12), state: u?.state, product: nameText(u?.product) }));
     for (const u of f.units) {
       need(/^[A-Z0-9-]{3,22}$/.test(u.number), 'Enter valid chassis and container numbers');
       need(['empty', 'full'].includes(u.state), `Choose empty or loaded for ${u.number}`);
@@ -150,22 +153,24 @@ function createApp({ dir }) {
         throw new AppError(401, 'login', 'Wrong username or password');
       }
       fails.delete(ip);
+      store.audit(text(body.username, 40).toLowerCase(), 'login');
       res.setHeader('Set-Cookie', cookie(token, 43200));
       return { ok: true };
     } },
     'POST /api/logout': { fn: ({ token, res }) => { store.logout(token); res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true }; } },
     'GET /api/open': { fn: () => store.all("SELECT t.*, (SELECT COUNT(*) FROM weighings w WHERE w.ticket_id=t.id AND w.void=0) times FROM tickets t WHERE status='open' ORDER BY in_at") },
     'GET /api/suggest': { fn: () => store.suggestions() },
-    'GET /api/plate': { fn: ({ q }) => store.get("SELECT vehicle,type,party,product,driver FROM tickets WHERE plate=? AND status<>'void' ORDER BY id DESC", text(q.get('plate'), 20).toUpperCase().replace(/\s+/g, '')) || null },
+    'GET /api/plate': { fn: ({ q }) => store.get("SELECT vehicle,type,party,product,driver FROM tickets WHERE plate=? AND status<>'void' ORDER BY id DESC", plateText(q.get('plate')))
+      || store.get("SELECT vehicle,'receive' type,party,'' product,'' driver FROM lorries WHERE plate=?", plateText(q.get('plate'))) || null },
     'POST /api/weigh-in': { fn: ({ body, user }) => {
       const f = { vehicle: body.vehicle || 'lori', type: body.type, plate: text(body.plate, 20).toUpperCase().replace(/\s+/g, '') };
-      for (const k of ['party', 'product', 'driver', 'do_no']) f[k] = text(body[k]);
+      for (const k of ['party', 'product', 'driver', 'do_no']) f[k] = nameText(body[k]);
       f.remarks = text(body.remarks, 240); f.driver_off = !!body.driver_off;
       need(/^[A-Z0-9-]{2,}$/.test(f.plate), 'Enter a valid plate number');
       need(['lori', 'tank'].includes(f.vehicle), 'Choose the vehicle type');
       need(['receive', 'dispatch'].includes(f.type), 'Choose delivery or collection');
       const w = capture(body, user);
-      const t = store.weighIn(f, w, user, (id) => { if (w.source !== 'manual') store.setKv('lock', id); });
+      const t = store.weighIn(f, w, user, (id) => { if (w.source !== 'manual') store.setKv('lock', id); }, body.confirm === true);
       if (w.source !== 'manual') lock = t.id;
       return t;
     } },
@@ -200,7 +205,7 @@ function createApp({ dir }) {
     'POST /api/driver': { fn: ({ body, user }) => {
       const f = { id: body.id ? numberIn(body.id, 1, 1e12, 'Pemandu', true) : null, confirm: body.confirm === true };
       if (f.id && (body.name != null || body.active != null)) need(user.role === 'admin', 'Admins only');
-      if (!f.id || body.name != null) { f.name = text(body.name).replace(/\s+/g, ' '); f.party = text(body.party); need(f.name.length >= 2, 'Enter the driver name'); }
+      if (!f.id || body.name != null) { f.name = text(body.name).replace(/\s+/g, ' '); f.party = nameText(body.party); need(f.name.length >= 2, 'Enter the driver name'); }
       if (body.active != null) f.active = !!body.active;
       if (body.weight != null && body.weight !== '') f.weight = Math.round(numberIn(body.weight, 30, 250, 'Driver weight (kg)') * 10) / 10;
       return store.saveDriver(f, user);
@@ -212,7 +217,7 @@ function createApp({ dir }) {
       if (body.empty != null) return store.updateBox(id, { empty: numberIn(body.empty, 100, 50000, 'Empty weight') }, user);
       if (body.removed != null) { const removed = text(body.removed, 200); need(removed.length >= 5, 'Enter a reason'); return store.updateBox(id, { removed }, user); }
       need(['empty', 'full'].includes(body.state), 'Choose empty or loaded');
-      return store.updateBox(id, { state: body.state, product: text(body.product), party: text(body.party) }, user);
+      return store.updateBox(id, { state: body.state, product: nameText(body.product), party: nameText(body.party) }, user);
     } },
     'POST /api/void': { admin: true, fn: ({ body, user }) => {
       const reason = text(body.reason, 200);
@@ -223,12 +228,43 @@ function createApp({ dir }) {
     } },
     'GET /api/tickets': { fn: ({ q }) => store.search({ ...filter(q), withSim: config.source === 'sim', limit: 100, offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
     'GET /api/summary': { fn: ({ q }) => store.summary(numberIn(q.get('days'), 1, 90, 'Period', true), config.source === 'sim') },
-    'GET /api/ticket': { fn: ({ q }) => ({ ...store.visit(numberIn(q.get('id'), 1, 1e12, 'Ticket', true)), company: config.company, address: config.address }) },
+    'GET /api/ticket': { fn: ({ q }) => ({ ...store.visit(numberIn(q.get('id'), 1, 1e12, 'Ticket', true)), edits: store.edits(Number(q.get('id'))), company: config.company, address: config.address }) },
+    'POST /api/ticket-edit': { fn: ({ body, user }) => {
+      const f = { plate: plateText(body.plate), party: nameText(body.party), product: nameText(body.product), type: body.type, do_no: text(body.do_no), remarks: text(body.remarks, 240), reason: text(body.reason, 200) };
+      need(/^[A-Z0-9-]{2,}$/.test(f.plate), 'Enter a valid plate number');
+      need(body.type == null || ['receive', 'dispatch'].includes(f.type), 'Choose delivery or collection');
+      need(body.boxes == null || (Array.isArray(body.boxes) && body.boxes.length <= 20), 'The container list is not valid');
+      f.boxes = (body.boxes || []).map((b) => ({ id: Number(b?.id), product: nameText(b?.product) }));
+      return store.editTicket(numberIn(body.id, 1, 1e12, 'Ticket', true), f, user);
+    } },
+    // light=1: tanpa sejarah berat, untuk borang timbang
+    'GET /api/lists': { fn: ({ q }) => ({ limit: config.tareLimit, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party'), product: store.names('product'), apart: store.apart() }) },
+    'POST /api/lorry': { admin: true, fn: ({ body, user }) => {
+      const id = body.id ? numberIn(body.id, 1, 1e12, 'Lorry', true) : null;
+      if (id && body.remove) return store.saveLorry({ id, remove: true }, user);
+      if (id && body.active != null) return store.saveLorry({ id, active: !!body.active }, user);
+      const f = { id, plate: plateText(body.plate), vehicle: body.vehicle, party: nameText(body.party), tare: body.tare == null || body.tare === '' ? null : numberIn(body.tare, 100, 60000, 'Empty weight') };
+      need(id || /^[A-Z0-9-]{2,}$/.test(f.plate), 'Enter a valid plate number');
+      need(['lori', 'container', 'tank'].includes(f.vehicle), 'Choose the vehicle type');
+      return store.saveLorry(f, user);
+    } },
+    'POST /api/name': { admin: true, fn: ({ body, user }) => {
+      need(['party', 'product'].includes(body.kind), 'The list is not valid');
+      const f = { id: body.id ? numberIn(body.id, 1, 1e12, 'Name', true) : null, confirm: body.confirm === true };
+      if (f.id && body.remove) f.remove = true; else if (f.id && body.active != null) f.active = !!body.active;
+      else { f.name = nameText(body.name); need(f.name.length >= 2, 'Enter a name'); }
+      return store.saveName(body.kind, f, user);
+    } },
+    'POST /api/keep-both': { admin: true, fn: ({ body }) => {
+      need(['party', 'product'].includes(body.kind), 'The list is not valid');
+      return store.keepBoth(body.kind, nameText(body.a), nameText(body.b));
+    } },
+    'GET /api/audit': { admin: true, fn: ({ q }) => store.history({ q: text(q.get('q')), from: dayStart(q.get('from')), to: dayStart(q.get('to'), 1), group: ['weigh', 'fix', 'lists', 'admin'].includes(q.get('group')) ? q.get('group') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
     'GET /api/config': { admin: true, fn: () => ({ config, protocols: Object.entries(PROTOCOLS).map(([key, p]) => ({ key, label: p.label })) }) },
     'POST /api/config': { admin: true, fn: ({ body, user }) => {
       if (detecting) throw new AppError(409, 'busy', 'Detection is already running. Please wait.');
       const next = validateConfig({ ...config, ...body });
-      store.tx(() => { store.setKv('config', next); store.audit(user.username, 'config', null, next); });
+      store.tx(() => { store.setKv('config', next); store.audit(user.username, 'config', null, { changes: store.changes(config, next) }); });
       config = next;
       apply();
       return { ok: true };

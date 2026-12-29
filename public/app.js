@@ -157,6 +157,9 @@ const ICON = {
   weigh: '<path d="M5 20h14L16.500 9h-9zM12 9V5m-3 0h6"/>', summary: '<path d="M4 20V11M10 20V4M16 20v-7M21 20H2"/>',
   yard: '<path d="M3 7h18v10H3zM7.500 10.500v3M12 10.500v3M16.500 10.500v3"/>',
   drivers: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>', more: '<path d="M5 7h14M5 12h14M5 17h14"/>', out: '<path d="M14 4H5v16h9M10 12h11M17 8l4 4-4 4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', merge: '<path d="M6 4v4c0 4 6 4 6 8v4M18 4v4c0 4-6 4-6 8"/>', back: '<path d="M10 6l-6 6 6 6M4 12h16"/>', print: '<path d="M7 9V4h10v5M7 17H4V9h16v8h-3M7 14h10v6H7z"/>', undo: '<path d="M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3"/>',
+  eye: '<path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/>', off: '<path d="M4 4l16 16M9.5 6.4A9 9 0 0 1 12 6c5.5 0 9 6 9 6a16 16 0 0 1-2.5 3.1M6 8a15 15 0 0 0-3 4s3.5 6 9 6a9 9 0 0 0 3-.5"/>', trash: '<path d="M5 7h14M10 4h4M7 7l1 13h8l1-13"/>', ban: '<circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/>',
+  lists: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>', fix: '<path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/>',
   records: '<path d="M6 3h9l4 4v14H6zM9 11h7M9 15h7"/>', settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
 
@@ -190,7 +193,7 @@ async function start() {
   setTimeout(() => $('.login .truck')?.classList.add('on'), 60);
   $('form').onsubmit = guard(async (e) => { await api(r.setup ? 'setup' : 'login', values(e.target)); await start(); });
 }
-const PAGES = () => [['weigh', L('Weigh')], ['yard', 'Yard'], ['drivers', L('Drivers')], ['records', L('Records')], ['summary', L('Summary')], ...(me.role === 'admin' ? [['settings', L('Settings')]] : [])];
+const PAGES = () => [['weigh', L('Weigh')], ['yard', 'Yard'], ['drivers', L('Drivers')], ['records', L('Records')], ['lists', L('Lists')], ['summary', L('Summary')], ...(me.role === 'admin' ? [['settings', L('Settings')]] : [])];
 const brand = () => `<b>${esc(system)}</b>${company === 'Your Company' ? '' : `<small>${esc(company)}</small>`}`;
 const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 function shell() {
@@ -233,7 +236,7 @@ async function go(p) {
     main.innerHTML = SKEL; scrollTo(0, 0);
   }
   main.classList.toggle('enter', !same);
-  try { await ({ weigh: weighPage, yard: yardPage, drivers: driversPage, summary: summaryPage, records: recordsPage, settings: settingsPage })[p](); } catch (e) { toast(e.message, true); }
+  try { await ({ weigh: weighPage, yard: yardPage, drivers: driversPage, summary: summaryPage, records: recordsPage, lists: listsPage, settings: settingsPage })[p](); } catch (e) { toast(e.message, true); }
 }
 const mode = () => picked?.vehicle || vehicle;
 const onBoard = () => units.filter((u) => !u.off);
@@ -296,7 +299,7 @@ function paint() {
     if ($('#calc').dataset.h !== rows) { $('#calc').dataset.h = rows; $('#calc').innerHTML = rows; } // berat masuk 5 kali sesaat: lukis bila berubah sahaja
     showNet(c.net);
   }
-  facts();
+  facts(); plateInfo();
 }
 
 // Butiran ringkas di sebelah nombor plat, supaya kad sentiasa berguna.
@@ -333,7 +336,7 @@ async function weighPage() {
     <div class="two"><section class="card body"><div class="head"><h2>${L('Lorries on site')}</h2><span class="n" id="count"></span></div><div class="trucks list"></div></section>
     <section class="card body"><div class="head"><h2>${L("Today's tickets")}</h2><button class="link" id="allrec">${L('View all')}</button></div><div class="tks list"></div></section></div><div id="lists"></div>`;
   $('#panel').innerHTML = `<form id="work" autocomplete="off"><div class="head grab"><div><h2 id="step"></h2><span id="no"></span></div><button type="button" class="x" id="closep" aria-label="${L('Close')}">×</button></div>
-    <div class="scroll"><input class="platein" name="plate" list="l-plate" maxlength="20" required placeholder="${L('PLATE NUMBER')}" aria-label="${L('Plate number')}"><div class="body" id="rest"></div></div>
+    <div class="scroll"><input class="platein" name="plate" list="l-plate" maxlength="20" required placeholder="${L('PLATE NUMBER')}" aria-label="${L('Plate number')}"><div id="plinfo" aria-live="polite"></div><div class="body" id="rest"></div></div>
     <div class="foot"><div class="net" id="net" hidden><span>${L('Net goods weight')}</span><b class="num"></b></div><div id="foot"></div></div></form>`;
   $('#panel').inert = !wide.matches;
   $('#closep').onclick = closePanel; $('#openp').onclick = openPanel;
@@ -349,20 +352,21 @@ async function weighPage() {
   if ($('#tosetup')) $('#tosetup').onclick = () => go('settings');
   const f = $('#work');
   f.onsubmit = guard(() => submit(f));
+  f.addEventListener('focusout', () => setTimeout(nameHints)); f.addEventListener('change', () => setTimeout(nameHints));
   f.plate.oninput = () => { match(); paint(); };
   f.plate.onchange = async () => { // isi butiran daripada lawatan terakhir
     if (picked || norm(f.plate.value).length < 2) return;
     const p = await api('plate?plate=' + encodeURIComponent(f.plate.value)).catch(() => null);
-    if (p && !picked && p.vehicle !== vehicle && !f.party?.value) { vehicle = p.vehicle; units = freshUnits(); rest(); }
+    if (p && !chose && !picked && p.vehicle !== vehicle && !f.party?.value) { vehicle = p.vehicle; units = freshUnits(); rest(); }
     if (!p || picked || !f.party || f.party.value || f.product?.value) return;
-    setType(p.type);
+    if (!chose) setType(p.type);
     for (const k of ['party', 'product', 'driver']) if (f[k]) f[k].value = p[k];
-    driverInfo();
+    driverInfo(); nameHints();
   };
   rest();
   await Promise.all([loadOpen(), loadDrivers().then(driverInfo)]);
   refill();
-  api('suggest').then((s) => { s.driver = drivers.filter((d) => d.active).map((d) => d.name); if ($('#lists')) $('#lists').innerHTML = Object.entries(s).map(([k, v]) => `<datalist id="l-${k}">${v.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`).join(''); }).catch(() => {});
+  loadLists(true).then(() => { plateInfo(); nameHints(); }).catch(() => {});
   pageTimer = setInterval(() => loadOpen().catch(() => {}), 30000);
 }
 async function loadOpen() {
@@ -383,6 +387,7 @@ function match() {
   units = []; rest();
   api('ticket?id=' + t.id).then((v) => { if (picked?.id === t.id) { picked = v; units = unitsOf(v); rest(); } }).catch((e) => toast(e.message, true));
 }
+let chose = false; // operator sudah memilih sendiri: carian plat tidak boleh menukarnya
 function setType(t) {
   type = t; press('#rest [data-t]', (b) => b.dataset.t === t);
   if ($('#pl')) $('#pl').textContent = t === 'receive' ? L('Supplier') : L('Customer');
@@ -397,7 +402,7 @@ function rest() {
   const c = mode() === 'container', n = picked?.weighings?.length;
   $('#step').textContent = c ? (picked ? L('Weighing {0}', n ? n + 1 : '') : L('Weighing {0}', 1)) : picked ? 'Weigh out' : 'Weigh in';
   $('#no').innerHTML = picked ? `<span class="soft small">${esc(picked.ticket_no)}</span>` : '';
-  const drv = `<div class="drv"><label>${L('Driver')}<input name="driver" list="l-driver" maxlength="80" value="${esc(picked?.driver || '')}" placeholder="${L('Driver name')}"></label><div id="drvinfo" aria-live="polite"></div><label class="check"><input type="checkbox" name="driver_off">${L('Driver got out for this weighing')}</label></div>`;
+  const drv = `<div id="nhint" aria-live="polite"></div><div class="drv"><label>${L('Driver')}<input name="driver" list="l-driver" maxlength="80" value="${esc(picked?.driver || '')}" placeholder="${L('Driver name')}"></label><div id="drvinfo" aria-live="polite"></div><label class="check"><input type="checkbox" name="driver_off">${L('Driver got out for this weighing')}</label></div>`;
   const more = `<details><summary>${L('DO number and notes')}</summary><div class="grid tight"><label>${L('DO number')}<input name="do_no" maxlength="80"></label><label class="full">${L('Notes')}<input name="remarks" maxlength="240"></label></div></details>`;
   const pickv = `<div class="pickv">${Object.entries({ lori: L('Lorry'), container: L('Trailer'), tank: L('Tanker') }).map(([k, v]) => `<button type="button" data-v="${k}" aria-pressed="${k === vehicle}">${mini(k)}<span>${v}</span></button>`).join('')}</div>`;
   $('#rest').innerHTML = (c ? `${picked ? (n ? `<ol class="steps">${picked.weighings.map((w) => `<li><b class="num">${kg(w.weight)} kg</b><span class="soft small">${esc(loadText(picked, w))}</span></li>`).join('')}</ol>` : '') : pickv + '<label>' + L('Company') + '<input name="party" list="l-party" maxlength="80"></label>'}
@@ -409,8 +414,8 @@ function rest() {
     + `${c && n ? '<button type="button" class="btn" id="finish">' + L('Lorry leaves without weighing again') + '</button>' : ''}${me.role === 'admin' ? '<button type="button" class="link" id="manual" style="justify-self:center">' + L('Enter weight manually') + '</button>' : ''}`;
   $('#foot').innerHTML = '<button class="btn pri save" id="save"></button>'; showNet(null);
   const df = $('#work'); df.driver.oninput = () => { driverInfo(); paint(); }; df.driver_off.onchange = () => { driverInfo(); paint(); };
-  $$('#rest [data-t]').forEach((b) => { b.onclick = () => setType(b.dataset.t); });
-  $$('#rest [data-v]').forEach((b) => { b.onclick = () => { if (vehicle === b.dataset.v) return; const keep = values($('#work')); vehicle = b.dataset.v; units = freshUnits(); rest(); for (const k in keep) if ($('#work')[k]) { if (k === 'driver_off') $('#work')[k].checked = true; else $('#work')[k].value = keep[k]; } driverInfo(); }; });
+  $$('#rest [data-t]').forEach((b) => { b.onclick = () => { chose = true; setType(b.dataset.t); }; });
+  $$('#rest [data-v]').forEach((b) => { b.onclick = () => { chose = true; if (vehicle === b.dataset.v) return; const keep = values($('#work')); vehicle = b.dataset.v; units = freshUnits(); rest(); for (const k in keep) if ($('#work')[k]) { if (k === 'driver_off') $('#work')[k].checked = true; else $('#work')[k].value = keep[k]; } driverInfo(); }; });
   if (!picked) setType(type);
   if (c) renderUnits();
   if ($('#finish')) $('#finish').onclick = guard(() => finish(picked.id));
@@ -487,7 +492,7 @@ function resultRows(v) {
   }
   return `<dl class="res num">${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`;
 }
-const CONFIRM = { direction: L('Check the weight out'), check: L("Weights don't agree"), incomplete: L('Weighing is incomplete'), jump: L("Check the driver's weight") };
+const CONFIRM = { direction: L('Check the weight out'), check: L("Weights don't agree"), incomplete: L('Weighing is incomplete'), tare: L('Check the empty weight'), merge: L('Merge names'), jump: L("Check the driver's weight") };
 function askAgain(e, text, yes, no = closeModal) {
   const m = modal(CONFIRM[e.code], `<p class="note wait">${esc(e.message)}</p><p>${text}</p><div class="acts"><button class="btn" id="no2">${L('Go back')}</button><button class="btn pri" id="yes">${L('Continue')}</button></div>`);
   $('#no2', m).onclick = no;
@@ -503,7 +508,8 @@ async function finish(id, confirm) {
   await loadOpen();
   await showTicket(t.id);
 }
-function clearForm() { $('#work').plate.value = ''; picked = null; units = freshUnits(); rest(); }
+function clearForm() {
+  chose = false; $('#work').plate.value = ''; picked = null; units = freshUnits(); rest(); }
 async function submit(f, extra = {}) {
   const out = !!picked, c = mode() === 'container';
   const body = { ...values(f), vehicle, type, id: picked?.id, seen: live.value, ...(c ? { units: sendUnits() } : {}), ...extra };
@@ -511,7 +517,7 @@ async function submit(f, extra = {}) {
   try { t = await api(c ? 'weigh-container' : out ? 'weigh-out' : 'weigh-in', body); } catch (e) {
     if (e.code === 'already_in') await loadOpen(); // direkod di PC lain: terus tukar kepada weigh out
     if (!CONFIRM[e.code]) throw e;
-    return askAgain(e, c ? L('Make sure the right chassis and container are selected. Save anyway?') : L('Make sure the plate number is right. Save anyway?'), () => submit(f, { ...extra, seen: body.seen, confirm: true }));
+    return askAgain(e, e.code === 'tare' ? L('Make sure the plate number is right and the lorry is really empty. Save anyway?') : c ? L('Make sure the right chassis and container are selected. Save anyway?') : L('Make sure the plate number is right. Save anyway?'), () => submit(f, { ...extra, seen: body.seen, confirm: true }));
   }
   if (!$('.modal')) await ticked($('#save'));
   closeModal(); closePanel(); clearForm();
@@ -521,7 +527,7 @@ async function submit(f, extra = {}) {
     $('#out', m).onclick = guard(() => finish(t.id));
   } else if (out) showTicket(t.id).catch((e) => toast(L('{0} is saved.', t.plate) + ' ' + e.message, true));
   else toast(L('{0} in, {1} kg', t.plate, kg(t.in_weight)));
-  await loadOpen();
+  await loadOpen(); loadLists(true).catch(() => {});
 }
 function manualModal(f) {
   const m = modal(L('Manual weight'), '<p class="note wait">' + L('The ticket will be marked "Manual" and the reason recorded.') + '</p><form><label>' + L('Weight (kg)') + '<input name="weight" type="number" step="any" required></label><label>' + L('Reason') + '<input name="reason" minlength="5" maxlength="200" required placeholder="' + L('Example: read from the display') + '"></label><button class="btn pri save">' + L('Save manual weight') + '</button></form>');
@@ -650,6 +656,146 @@ function driverModal(d, queue) {
 }
 const drvText = (name, w) => (w === 0 ? L('No driver on board') : [name, w != null && kg(w) + ' kg'].filter(Boolean).join(', '));
 
+// ---------- senarai: lori, syarikat dan produk ----------
+let lists = { limit: 300, lorries: [], party: [], product: [], apart: [] }, ltab = 'lorries', lq = '', lodd = false;
+const findLorry = (p) => lists.lorries.find((l) => l.plate === p);
+const lastSeen = (t) => (t ? L('last {0}', dayText(t)) : L('not used yet'));
+async function loadLists(light) {
+  lists = await api('lists' + (light ? '?light=1' : ''));
+  const box = $('#lists'); if (!box) return;
+  const on = (k) => lists[k].filter((x) => x.active).map((x) => x.name);
+  box.innerHTML = Object.entries({ plate: lists.lorries.filter((l) => l.active).slice(0, 300).map((l) => l.plate), party: on('party'), product: on('product'), driver: drivers.filter((d) => d.active).map((d) => d.name) })
+    .map(([k, v]) => `<datalist id="l-${k}">${v.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`).join('');
+}
+// Berat kosong biasa di bawah nombor plat; bertukar amaran apabila berat kosong semasa lari jauh.
+function plateInfo() {
+  const box = $('#plinfo'), f = $('#work'); if (!box || !f?.driver) return;
+  const l = findLorry(norm(f.plate.value)), use = l?.usual != null && l.vehicle === mode(), v = live.status === 'ready' ? live.value : null;
+  let now = null;
+  if (use && v != null && mode() !== 'container') {
+    const name = f.driver.value.trim(), off = f.driver_off.checked;
+    if (picked) { if (picked.type === 'receive') { const same = !name || name.toLowerCase() === picked.driver.toLowerCase(), d = off ? 0 : same && picked.in_dw > 0 ? picked.in_dw : findDriver(name || picked.driver)?.weight; now = v - (picked.in_dw == null || d == null ? 0 : d); } }
+    else if (type === 'dispatch') now = v - (off ? 0 : findDriver(name)?.weight || 0);
+  }
+  const gap = now == null ? 0 : Math.round(now - l.usual), odd = Math.abs(gap) > lists.limit;
+  const h = !use ? '' : odd ? `<span class="amber"><b>${L(gap > 0 ? '{0} kg above' : '{0} kg below', kg(Math.abs(gap)))}</b> ${L('the usual empty weight of {0} kg. Check the plate and the load.', kg(l.usual))}</span>` : L('Usual empty weight {0} kg', kg(l.usual));
+  if (box.dataset.h !== h) { box.dataset.h = h; box.innerHTML = h; box.className = odd ? 'note wait' : 'soft small'; }
+}
+const nearName = (kind, name) => {
+  const x = name.trim().replace(/\s+/g, ' ').toLowerCase(), list = lists[kind];
+  if (x.length < 2 || list.some((n) => n.name.toLowerCase() === x)) return null;
+  return list.filter((n) => n.active && alike(n.name, x)).sort((a, b) => b.tickets - a.tickets)[0] || null;
+};
+function nameHints() {
+  const box = $('#nhint'); if (!box) return;
+  const found = $$('#work [list=l-party], #work [list=l-product]').filter((x) => x !== document.activeElement).map((x) => [x, nearName(x.getAttribute('list').slice(2), x.value)]).filter(([, n]) => n);
+  const h = found.map(([x, n], i) => `<p class="note wait hint"><span>${L('"{0}" is new. Did you mean {1}?', esc(x.value.trim()), `<b>${esc(n.name)}</b>`)}</span><button type="button" class="btn sm" data-fix="${i}">${svg('check')}${L('Use it')}</button></p>`).join('');
+  if (box.dataset.h === h) return;
+  box.dataset.h = h; box.innerHTML = h;
+  $$('[data-fix]', box).forEach((b) => { b.onclick = () => { const [x, n] = found[+b.dataset.fix]; x.value = n.name; x.dispatchEvent(new Event('input', { bubbles: true })); nameHints(); paint(); }; });
+}
+function twins(kind) {
+  const on = lists[kind].filter((x) => x.active), no = new Set(lists.apart), out = [];
+  for (let i = 0; i < on.length; i++) for (let j = i + 1; j < on.length; j++) {
+    const [a, b] = [on[i], on[j]];
+    if (alike(a.name, b.name) && !no.has(`${kind}:${[a.name.toLowerCase(), b.name.toLowerCase()].sort().join('|')}`)) out.push(a.tickets < b.tickets ? [a, b] : [b, a]);
+  }
+  return out;
+}
+const TABS = { lorries: L('Lorries'), party: L('Companies'), product: L('Products') };
+const countT = (n) => N(n, '1 ticket', '{0} tickets');
+async function listsPage() {
+  await loadLists();
+  if (page !== 'lists') return;
+  const admin = me.role === 'admin', lor = ltab === 'lorries', odd = lists.lorries.filter((l) => l.active && l.off), pairs = !lor && admin ? twins(ltab) : [];
+  if (!odd.length) lodd = false;
+  const add = { lorries: L('Add lorry'), party: L('Add company'), product: L('Add product') }[ltab];
+  $('main').innerHTML = `<div class="head"><h1>${L('Lists')}</h1>${admin ? `<button class="btn pri" id="ladd">${svg('plus')}${add}</button>` : ''}</div>
+    <div class="head"><div class="chips">${Object.entries(TABS).map(([k, v]) => `<button data-lt="${k}" aria-pressed="${k === ltab}">${v} <span class="cnt num">${lists[k].length}</span></button>`).join('')}</div><input type="search" id="lq" placeholder="${lor ? L('Search plate or company') : L('Search name')}" aria-label="${L('Search')}" value="${esc(lq)}"></div>
+    ${lor && odd.length ? `<section class="week wait"><div><b class="num">${odd.length}</b><span>${N(odd.length, 'lorry whose last empty weight was unusual', 'lorries whose last empty weight was unusual')}</span></div><button class="btn pri" id="lodd">${lodd ? L('Show all') : L('Show')}</button></section>` : ''}
+    ${pairs.length ? `<section class="card body twins"><div><h2>${L('Possible duplicates')}</h2><p class="soft">${L('Merge names that mean the same thing, so reports count them together.')}</p></div>${pairs.slice(0, 5).map(([a, b], i) => `<div class="twin"><span class="mid"><b>${esc(a.name)}</b><small>${countT(a.tickets)}</small></span><span class="mid"><b>${esc(b.name)}</b><small>${countT(b.tickets)}</small></span><span class="acts"><button class="btn" data-keep="${i}">${svg('check')}${L('Keep both')}</button><button class="btn pri" data-merge="${i}">${svg('merge')}${L('Merge')}</button></span></div>`).join('')}${pairs.length > 5 ? `<p class="soft small">${N(pairs.length - 5, '1 more pair after these', '{0} more pairs after these')}</p>` : ''}</section>` : ''}
+    <div class="people list"></div>`;
+  const draw = () => {
+    const q = lq.toLowerCase(), bare = norm(lq).toLowerCase();
+    const list = lists[ltab].filter((x) => (lor ? (!lodd || (x.off && x.active)) && (x.plate.toLowerCase().includes(bare) || x.party.toLowerCase().includes(q)) : x.name.toLowerCase().includes(q))).sort((a, b) => b.active - a.active).slice(0, 300);
+    const hid = '<span class="tag">' + L('Hidden') + '</span>', none = `<p class="empty full">${lists[ltab].length ? L('Nothing matches this search.') : L('Nothing here yet. Entries are added by themselves when lorries are weighed.')}</p>`;
+    sync($('.people'), list, (x) => ltab + x.id, lor ? (l) => `<button class="person lor" data-l="${l.id}">${mini(l.vehicle)}<span class="mid"><b class="cut">${esc(l.plate)}</b><small class="cut">${esc(l.party || L('No company'))}</small></span><span class="pw num">${l.usual == null ? '' : `${kg(Math.round(l.usual))}<small>kg</small>`}</span>
+        <span class="pt">${!l.active ? hid : l.off ? `<span class="tag wait">${L('Last time {0} kg', kg(l.history[0].weight))}</span>` : l.usual == null ? `<small>${L('Usual weight not known yet')}</small>` : `<small>${countT(l.visits)}, ${lastSeen(l.last)}</small>`}</span>${spark(l.history)}</button>`
+      : (x) => `<button class="person nam" data-l="${x.id}"><span class="ava c${x.id % 5}" aria-hidden="true">${esc(initials(x.name))}</span><span class="mid"><b>${esc(x.name)}</b><small>${countT(x.tickets)}, ${lastSeen(x.last)}</small></span>${x.active ? '' : hid}</button>`, none);
+  };
+  draw();
+  $$('[data-lt]').forEach((b) => { b.onclick = () => { ltab = b.dataset.lt; lq = ''; lodd = false; go('lists'); }; });
+  $('#lq').oninput = (e) => { lq = e.target.value; draw(); };
+  if ($('#lodd')) $('#lodd').onclick = () => { lodd = !lodd; $('#lodd').textContent = lodd ? L('Show all') : L('Show'); draw(); };
+  if ($('#ladd')) $('#ladd').onclick = () => (lor ? lorryModal() : nameModal(ltab));
+  $('.people').onclick = (e) => { const b = e.target.closest('.person'); if (!b) return; const x = lists[ltab].find((y) => y.id === +b.dataset.l); if (lor) lorryModal(x); else nameModal(ltab, x); };
+  $$('[data-keep]').forEach((b) => { b.onclick = guard(async () => { const [x, y] = pairs[+b.dataset.keep]; await api('keep-both', { kind: ltab, a: x.name, b: y.name }); await go('lists'); }); });
+  $$('[data-merge]').forEach((b) => { b.onclick = () => mergeModal(ltab, ...pairs[+b.dataset.merge]); });
+}
+const listDone = async (msg) => { closeModal(); toast(msg); await go('lists'); };
+function seeTickets(m, q) { $('#see', m).onclick = () => { closeModal(); filters = { q, status: '', from: dayAgo(89), to: today() }; range = 'x'; go('records'); }; }
+function lorryModal(l) {
+  const admin = me.role === 'admin';
+  const form = `<form id="lf">${l ? '' : `<label>${L('Plate number')}<input class="plq" name="plate" required maxlength="20" autocapitalize="characters" autocomplete="off"></label>`}<div class="grid tight"><label>${L('Vehicle')}<select name="vehicle">${Object.entries(VEHICLE).map(([k, v]) => `<option value="${k}" ${l?.vehicle === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label><label>${L('Company')}<input name="party" maxlength="80" list="m-party" value="${esc(l?.party || '')}"></label></div><datalist id="m-party">${lists.party.filter((x) => x.active).map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
+    <label>${L('Registered empty weight (kg)')}<input name="tare" type="number" inputmode="decimal" step="any" min="100" max="60000" value="${esc(l?.tare ?? '')}"><small>${L('Leave blank to work it out from the last 5 visits. For a trailer, this is the prime mover only.')}</small></label><button class="btn pri save">${svg(l ? 'check' : 'plus')}${l ? L('Save details') : L('Add lorry')}</button></form>`;
+  const m = modal(l ? l.plate : L('Add lorry'), !l ? form : `<div class="who2">${mini(l.vehicle)}<div><span class="soft">${esc(l.party || L('No company'))}</span><br>${l.usual == null ? L('Usual weight not known yet') : `<b class="num">${kg(Math.round(l.usual))} kg</b> ${l.tare != null ? L('registered empty weight') : L('usual empty weight')}`}</div></div>
+    ${l.off ? `<p class="note wait">${L('The last empty weight was {0} kg, which is {1} kg off. Check for leftover load, a changed body or the wrong plate.', kg(l.history[0].weight), kg(Math.round(Math.abs(l.history[0].weight - l.usual))))}</p>` : ''}
+    ${l.history.length ? `<div class="body"><div class="head"><h3>${L('Empty weight each visit')}</h3>${spark(l.history)}</div><ol class="hist">${l.history.map((h) => { const x = l.usual == null ? 0 : Math.round(h.weight - l.usual); return `<li><span>${dm(h.at, { day: 'numeric', month: 'short', year: 'numeric' })}<small>${esc(h.no)}</small></span><span class="num ${Math.abs(x) > lists.limit ? 'amber' : 'soft'}">${x ? (x > 0 ? '+' : '-') + kg(Math.abs(x)) : ''}</span><b class="num">${kg(h.weight)} kg</b></li>`; }).join('')}</ol></div>` : `<p class="soft">${L('No completed visits yet.')}</p>`}
+    ${admin ? `<details ${l.history.length ? '' : 'open'}><summary>${L('Edit details')}</summary>${form}</details>` : ''}<div class="acts">${admin ? `<button class="btn ${l.visits || !l.active ? '' : 'red'}" id="lx">${svg(!l.active ? 'eye' : l.visits ? 'off' : 'trash')}${!l.active ? L('Show in the list again') : l.visits ? L('Hide') : L('Delete')}</button>` : ''}${l.visits ? `<button class="btn" id="see">${svg('records')}${L('View tickets')}</button>` : ''}</div>`);
+  if ($('#lf', m)) $('#lf', m).onsubmit = guard(async (e) => { const r = await api('lorry', { id: l?.id, ...values(e.target) }); await listDone(L(l ? 'Details saved' : '{0} added', r.plate)); });
+  if ($('#lx', m)) $('#lx', m).onclick = guard(async () => { await api('lorry', { id: l.id, ...(!l.active ? { active: true } : l.visits ? { active: false } : { remove: true }) }); await listDone(L('List updated')); });
+  if ($('#see', m)) seeTickets(m, l.plate);
+}
+function nameModal(kind, x) {
+  const admin = me.role === 'admin', add = kind === 'party' ? L('Add company') : L('Add product');
+  const m = modal(x ? x.name : add, `${x ? `<p class="soft">${countT(x.tickets)}, ${lastSeen(x.last)}</p>` : ''}${admin ? `<form id="nf"><label>${L('Name')}<input name="name" required minlength="2" maxlength="80" autocomplete="off" value="${esc(x?.name || '')}">${x?.used ? `<small>${L('Old tickets and reports will use the new name too.')}</small>` : ''}</label><p id="near" class="note wait" hidden></p><button class="btn pri save">${svg(x ? 'check' : 'plus')}${x ? L('Save') : add}</button></form>` : ''}
+    ${x ? `<div class="acts">${admin ? `<button class="btn ${x.used || !x.active ? '' : 'red'}" id="lx">${svg(!x.active ? 'eye' : x.used ? 'off' : 'trash')}${!x.active ? L('Show in the list again') : x.used ? L('Hide') : L('Delete')}</button>` : ''}${x.tickets ? `<button class="btn" id="see">${svg('records')}${L('View tickets')}</button>` : ''}</div>` : ''}`);
+  const send = async (name, confirm) => {
+    try { await api('name', { kind, id: x?.id, name, confirm }); } catch (e) {
+      if (e.code !== 'merge') throw e;
+      return askAgain(e, L('All their tickets will use one name. This cannot be undone.'), () => send(name, true));
+    }
+    await listDone(L('List updated'));
+  };
+  if ($('#nf', m)) {
+    $('#nf', m).onsubmit = guard((e) => send(e.target.name.value));
+    if (!x) $('#nf', m).name.oninput = (e) => { const n = nearName(kind, e.target.value), b = $('#near', m); b.hidden = !n; if (n) b.textContent = L('Similar name in the list: {0}', n.name); };
+  }
+  if ($('#lx', m)) $('#lx', m).onclick = guard(async () => { await api('name', { kind, id: x.id, ...(!x.active ? { active: true } : x.used ? { active: false } : { remove: true }) }); await listDone(L('List updated')); });
+  if ($('#see', m)) seeTickets(m, x.name);
+}
+function mergeModal(kind, a, b) {
+  let keep = b;
+  const m = modal(L('Merge names'), `<p>${L('Which name should stay?')}</p><div class="body">${[b, a].map((x) => `<button type="button" class="opt" data-k="${x.id}"><span>${esc(x.name)}<small>${countT(x.tickets)}</small></span></button>`).join('')}</div><p class="soft small">${L('All their tickets will use one name. This cannot be undone.')}</p><button class="btn pri save" id="domerge">${svg('merge')}${L('Merge')}</button>`);
+  const mark = () => $$('[data-k]', m).forEach((o) => o.setAttribute('aria-pressed', +o.dataset.k === keep.id));
+  mark();
+  $$('[data-k]', m).forEach((o) => { o.onclick = () => { keep = +o.dataset.k === a.id ? a : b; mark(); }; });
+  $('#domerge', m).onclick = guard(async () => { await api('name', { kind, id: (keep === a ? b : a).id, name: keep.name, confirm: true }); await listDone(L('Merged into {0}', keep.name)); });
+}
+
+// ---------- pembetulan tiket ----------
+const FIELD = { plate: L('Plate'), party: L('Company'), product: L('Product'), type: L('Purpose'), do_no: L('DO number'), remarks: L('Notes'), vehicle: L('Vehicle'), tare: L('Registered empty weight (kg)'),
+  company: L('Company name'), system: L('System name'), address: L('Address'), source: L('Connection'), serialPath: L('Serial port'), protocol: L('Data format'), pattern: L('Regex pattern'), pollCommand: L('Data request command'), pollMs: L('Request interval (ms)'), stableMs: L('Stable time (ms)'), tolerance: L('Tolerance (kg)'), minWeight: L('Minimum weight (kg)'), capacity: L('Capacity (kg)'), staleMs: L('Signal lost after (ms)'), tareLimit: L('Empty weight warning (kg)') };
+const fieldVal = (k, v) => (v == null || v === '' ? L('blank') : (k === 'type' ? TYPE[v] : k === 'vehicle' ? VEHICLE[v] : typeof v === 'number' ? kg(v) : null) || String(v));
+const changeRows = (c) => Object.entries(c || {}).map(([k, [a, b]]) => `<span class="chg"><span class="soft">${esc(FIELD[k] || k)}:</span> <s>${esc(fieldVal(k, a))}</s> <span aria-hidden="true">→</span> <b>${esc(fieldVal(k, b))}</b></span>`).join('');
+function editTicket(t) {
+  const c = t.vehicle === 'container', done = t.status === 'closed', full = c ? t.boxes.filter((b) => b.state === 'full') : [];
+  const opts = (k) => `<datalist id="e-${k}">${lists[k].filter((x) => x.active).map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>`;
+  const m = modal(L('Correct {0}', t.ticket_no), `<form id="ef"><label>${L('Plate number')}<input class="plq" name="plate" required maxlength="20" autocomplete="off" value="${esc(t.plate)}"></label>${c ? '' : seg('ety', Object.entries(TYPE), t.type)}
+    <div class="grid tight"><label class="${c ? 'full' : ''}">${L('Company')}<input name="party" list="e-party" maxlength="80" value="${esc(t.party)}"></label>${c ? '' : `<label>${L('Product')}<input name="product" list="e-product" maxlength="80" value="${esc(t.product)}"></label>`}${full.map((b) => `<label class="full">${L('Product in {0}', esc(b.number))}<input data-box="${b.id}" list="e-product" maxlength="80" value="${esc(b.product)}"></label>`).join('')}
+    <label>${L('DO number')}<input name="do_no" maxlength="80" value="${esc(t.do_no)}"></label><label>${L('Notes')}<input name="remarks" maxlength="240" value="${esc(t.remarks)}"></label></div>${opts('party')}${opts('product')}
+    ${done ? `<label>${L('Reason')}<input name="reason" required minlength="5" maxlength="200" placeholder="${L('Example: plate typed wrongly')}"></label>` : ''}<p class="soft small">${L("Weights, times and driver can't be changed. If those are wrong, void the ticket and weigh again.")}</p><div class="acts"><button type="button" class="btn" id="eback">${svg('back')}${L('Go back')}</button><button class="btn pri">${svg('check')}${L('Save correction')}</button></div></form>`);
+  let ty = t.type; const again = () => showTicket(t.id).catch((e) => toast(e.message, true));
+  $$('[data-ety]', m).forEach((b) => { b.onclick = () => { ty = b.dataset.ety; $$('[data-ety]', m).forEach((x) => x.setAttribute('aria-pressed', x === b)); }; });
+  $('#eback', m).onclick = again;
+  $('#ef', m).onsubmit = guard(async (e) => {
+    await api('ticket-edit', { id: t.id, product: '', ...values(e.target), type: ty, boxes: $$('[data-box]', m).map((x) => ({ id: +x.dataset.box, product: x.value })) });
+    await ticked(e.submitter); toast(L('Ticket corrected'));
+    if (page === 'weigh') { const f = $('#work'); if (picked?.id === t.id) clearForm(); await loadOpen(); if (f) loadLists(true).catch(() => {}); } else await go(page);
+    await again();
+  });
+}
+
 // ---------- ringkasan ----------
 let days = 14;
 const tan = (n) => (n / 1000).toLocaleString('en-MY', { maximumFractionDigits: 1 });
@@ -720,15 +866,17 @@ async function showTicket(id) {
   const src = (s) => (s === 'manual' || s === 'sim' ? ` <span class="tag wait">${SOURCE[s]}</span>` : '');
   const d = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
   const c = t.vehicle === 'container', drvLine = (n, w) => (n || w === 0 ? `<br>${esc(drvText(n, w))}` : '');
-  const m = modal(t.ticket_no, `<div class="head"><span class="plate" style="font-size:1.35rem">${esc(t.plate)}</span>${tag(t.status)}</div>
+  const m = modal(t.ticket_no, `<div class="head"><span class="plate" style="font-size:1.35rem">${esc(t.plate)}</span><span class="tags">${t.edits.length ? '<span class="tag wait">' + L('Corrected') + '</span>' : ''}${tag(t.status)}</span></div>
     ${c ? resultRows(t) : ''}<div class="calc" ${c ? 'hidden' : ''}><div><span class="soft small">Gross</span><b class="num">${kg(t.gross)}</b></div><div><span class="soft small">Tare</span><b class="num">${kg(t.tare)}</b></div><div><span class="soft small">Net (kg)</span><b class="num">${kg(t.net)}</b></div></div>${t.driver_known && t.status !== 'open' ? `<p class="soft small">${L(c ? 'The prime mover weight excludes the driver.' : 'Gross and tare exclude the driver.')}</p>` : t.driver_gap ? GAP : ''}
     <dl>${d(L('Vehicle'), VEHICLE[t.vehicle])}${c ? '' : d(L('Purpose'), TYPE[t.type])}${d(L('Company'), esc(t.party))}${d(L('Product'), esc(t.product))}${d(L('Driver'), esc([...new Set([t.driver, t.out_driver])].filter(Boolean).join(', ')))}${d(L('DO number'), esc(t.do_no))}${d(L('Notes'), esc(t.remarks))}
     ${c ? t.weighings.map((w, i) => d(L('Weighing {0}', i + 1), `<b class="num">${kg(w.weight)} kg</b>${src(w.source)}<br><span class="soft small">${esc(loadText(t, w))}${drvLine(w.driver, w.dw)}<br>${when(w.at)}, ${esc(w.by)}</span>`)).join('') + d(L('Out'), t.out_at && when(t.out_at)) : ''}
     ${c ? '' : d(L('In'), `<b class="num">${kg(t.in_weight)} kg</b>${src(t.in_source)}<br><span class="soft small">${when(t.in_at)}, ${esc(t.in_by)}${drvLine(t.driver, t.in_dw)}</span>`)}
     ${!c && t.out_at ? d(L('Out'), `<b class="num">${kg(t.out_weight)} kg</b>${src(t.out_source)}<br><span class="soft small">${when(t.out_at)}, ${esc(t.out_by)}${drvLine(t.out_driver ?? t.driver, t.out_dw)}</span>`) : ''}${d(L('Void reason'), esc(t.void_reason))}</dl>
-    <div class="acts">${me.role === 'admin' && t.status !== 'void' ? '<button class="btn red" id="void">' + L('Void ticket') + '</button>' : ''}${c && t.status === 'open' && me.role === 'admin' && t.weighings.length > 1 ? '<button class="btn" id="undo">' + L('Undo last weighing') + '</button>' : ''}<button class="btn pri" id="print">${L('Print slip')}</button></div>`);
+    ${t.edits.length ? `<details><summary>${N(t.edits.length, '1 correction', '{0} corrections')}</summary><ol class="hist edits">${t.edits.map((x) => `<li><span>${changeRows(x.changes)}<small>${when(x.at)}, ${esc(x.by)}${x.reason ? `. ${esc(x.reason)}` : ''}</small></span></li>`).join('')}</ol></details>` : ''}
+    <div class="acts">${t.status === 'open' || (me.role === 'admin' && t.status === 'closed') ? '<button class="btn" id="fix">' + svg('fix') + L('Correct details') + '</button>' : ''}${me.role === 'admin' && t.status !== 'void' ? '<button class="btn red" id="void">' + svg('ban') + L('Void ticket') + '</button>' : ''}${c && t.status === 'open' && me.role === 'admin' && t.weighings.length > 1 ? '<button class="btn" id="undo">' + svg('undo') + L('Undo last weighing') + '</button>' : ''}<button class="btn pri" id="print">${svg('print')}${L('Print slip')}</button></div>`);
   if ($('#undo', m)) $('#undo', m).onclick = guard(async () => { await api('undo-weighing', { id }); toast(L('Last weighing undone')); go(page); await showTicket(id); });
   $('#print', m).onclick = () => printSlip(t);
+  if ($('#fix', m)) $('#fix', m).onclick = guard(async () => { if (!lists.party.length) await loadLists(true); editTicket(t); });
   if ($('#void', m)) $('#void', m).onclick = () => {
     const v = modal(L('Void {0}', t.ticket_no), '<p>' + L("The ticket stays in the records as voided and isn't counted in totals.") + '</p><form><label>' + L('Reason') + '<input name="reason" minlength="5" maxlength="200" required></label><button class="btn red save">' + L('Void ticket') + '</button></form>');
     $('form', v).onsubmit = guard(async (e) => { await api('void', { id, ...values(e.target) }); closeModal(); toast(L('Ticket voided')); go(page); });
@@ -742,10 +890,62 @@ function printSlip(t) {
     <dl><dt>${L('Plate')}</dt><dd><b>${esc(t.plate)}</b></dd><dt>${L('Vehicle')}</dt><dd>${VEHICLE[t.vehicle]}</dd>${t.vehicle === 'container' ? '' : `<dt>${L('Purpose')}</dt><dd>${TYPE[t.type]}</dd>`}<dt>${L('Company')}</dt><dd>${esc(t.party)}</dd><dt>${L('Product')}</dt><dd>${esc(t.product)}</dd><dt>${L('Driver')}</dt><dd>${esc([...new Set([t.driver, t.out_driver])].filter(Boolean).join(', '))}</dd><dt>${L('DO number')}</dt><dd>${esc(t.do_no)}</dd><dt>${L('Notes')}</dt><dd>${esc(t.remarks)}</dd></dl>
     ${t.vehicle === 'container' ? `<table>${t.weighings.map((w, i) => `<tr><td>${i + 1}. ${esc(loadText(t, w))}${less(w.dw)}${mark(w.source)}</td><td>${full(w.at)}</td><td class="n">${kg(w.weight)} kg</td></tr>`).join('')}</table>
     <table><tr><td><b>Unit</b></td><td class="n"><b>${L('Empty')}</b></td><td class="n"><b>${L('Loaded')}</b></td><td class="n"><b>${L('Goods')}</b></td></tr><tr><td>${L('Prime mover')}${t.driver_known ? L(' (without driver)') : ''}</td><td class="n">${kg(t.truck)}</td><td></td><td></td></tr>${t.boxes.map((b) => `<tr><td>${KIND[b.kind]} ${esc(b.number)}</td><td class="n">${kg(b.empty_w)}${b.empty_manual != null ? '*' : ''}</td><td class="n">${kg(b.full_w)}</td><td class="n">${kg(b.net)}</td></tr>${b.kind === 'container' && b.joint != null ? `<tr><td colspan="3">${jointText(b)}</td><td class="n">${kg(b.joint)}</td></tr>` : ''}`).join('')}<tr><td colspan="3"><b>${L('GOODS OUT (kg)')}</b></td><td class="n"><b>${kg(t.net)}</b></td></tr></table>` : `<table><tr><td>${L('In')}${less(t.in_dw)}${mark(t.in_source)}</td><td>${full(t.in_at)}</td><td>${esc(t.in_by)}</td><td class="n">${kg(t.in_weight)} kg</td></tr><tr><td>${L('Out')}${less(t.out_dw)}${mark(t.out_source)}</td><td>${full(t.out_at)}</td><td>${esc(t.out_by)}</td><td class="n">${kg(t.out_weight)} kg</td></tr><tr><td colspan="3"><b>${L('NET WEIGHT')}</b></td><td class="n"><b>${kg(t.net)} kg</b></td></tr></table>`}
-    <div class="sign"><div>Operator</div><div>${L('Driver')}</div></div></div>`);
+    ${t.edits.length ? `<p>${L('Corrected {0} by {1}', full(t.edits[0].at), esc(t.edits[0].by))}</p>` : ''}<div class="sign"><div>Operator</div><div>${L('Driver')}</div></div></div>`);
   print();
 }
 
+// ---------- sejarah tindakan ----------
+let hf, hrange = 6;
+const HGROUP = { weigh: L('Weighing'), fix: L('Corrections and voids'), lists: L('Lists, drivers and yard'), admin: L('Settings and users') };
+const HICON = { weigh: 'weigh', fix: 'fix', lists: 'lists', admin: 'settings' };
+function logText(r) {
+  const d = r.detail, p = r.plate || '', w = d.value != null ? `${kg(d.value)} kg` : '', src = d.source === 'manual' || d.source === 'sim' ? SOURCE[d.source] : '';
+  const warn = d.confirmed === true ? L('confirmed after a warning') : '';
+  const listed = (add, edit, gone) => (d.remove ? gone : d.add ? add : d.active === true ? L('Shown again: {0}', d.name || d.plate) : d.active === false ? L('Hidden: {0}', d.name || d.plate) : edit);
+  const named = (what) => [listed(L('Added to {0}: {1}', what, d.name), d.merge ? L('Merged: {0} into {1}', d.name, d.to) : L('Renamed: {0} to {1}', d.name, d.to), L('Deleted from {0}: {1}', what, d.name)), d.tickets ? countT(d.tickets) : ''];
+  const [title, ...more] = {
+    weigh_in: () => [L('Weigh in: {0}', p), w, src, warn], weigh_out: () => [L('Weigh out: {0}', p), w, src, warn],
+    weigh_container: () => [L('Trailer weighing: {0}', p), w, src, (d.units || []).map((u) => u.number).join(' + '), warn],
+    finish: () => [L('Lorry left: {0}', p), d.missing?.length ? L('some weights not known') : ''],
+    undo_weighing: () => [L('Weighing undone: {0}', p), d.weight != null ? `${kg(d.weight)} kg` : ''], void: () => [L('Ticket voided: {0}', p), d.reason],
+    ticket_edit: () => [L('Ticket corrected: {0}', p), d.reason], lorry: () => [listed(L('Lorry added: {0}', d.plate), L('Lorry updated: {0}', d.plate), L('Lorry deleted: {0}', d.plate))],
+    party: () => named(L('Companies')), product: () => named(L('Products')),
+    driver: () => [d.weight != null ? L('Driver weighed: {0}', d.name || '') : L('Driver updated: {0}', d.name || ''), d.weight != null ? `${kg(d.weight)} kg` : '', d.active === false ? L('Inactive') : ''],
+    box: () => [L('Yard unit updated: {0}', d.box), d.removed || (d.empty != null ? `${L('Empty weight')} ${kg(d.empty)} kg` : STATE[d.state])],
+    config: () => [L('Settings changed')], login: () => [L('Logged in')], user_add: () => [L('User added: {0}', d.username), d.role],
+    user_update: () => [L('User updated: {0}', d.name || ''), d.password ? L('Password changed') : '', d.active === false ? L('Inactive') : d.active ? L('Active') : ''],
+  }[r.action]?.() || [r.action];
+  return { title, more: [...more, r.ticket_no].filter(Boolean).join(', '), rows: changeRows(d.changes) };
+}
+async function historyTab() {
+  hf ||= { q: '', group: '' };
+  if (hrange !== 'x') { hf.from = dayAgo(hrange); hf.to = today(); }
+  $('#pane').innerHTML = `<section class="card body"><div class="chips">${[[0, L('Today')], [6, L('{0} days', 7)], [29, L('{0} days', 30)], ['x', L('Date')]].map(([k, v]) => `<button data-hr="${k}" aria-pressed="${k === hrange}">${v}</button>`).join('')}</div>
+    <form class="filters"><label class="q">${L('Search')}<input name="q" type="search" placeholder="${L('Person, plate, ticket or name')}" value="${esc(hf.q)}"></label><label ${hrange === 'x' ? '' : 'hidden'}>${L('From')}<input name="from" type="date" required value="${hf.from}"></label><label ${hrange === 'x' ? '' : 'hidden'}>${L('To')}<input name="to" type="date" required value="${hf.to}"></label>
+    <label class="wide">${L('Type')}<select name="group"><option value="">${L('All')}</option>${Object.entries(HGROUP).map(([k, v]) => `<option value="${k}" ${hf.group === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></form><p class="soft" id="htotal"></p><div id="log"></div><button class="btn" id="hmore" hidden>${L('Show more')}</button></section>`;
+  const group = (a) => ({ weigh_in: 'weigh', weigh_out: 'weigh', weigh_container: 'weigh', finish: 'weigh', ticket_edit: 'fix', void: 'fix', undo_weighing: 'fix', config: 'admin', user_add: 'admin', user_update: 'admin', login: 'admin' }[a] || 'lists');
+  let offset = 0, seq = 0, day = '';
+  const load = async (more) => {
+    const my = ++seq; if (!more) { offset = 0; day = ''; }
+    const r = await api(`audit?${new URLSearchParams(hf)}&offset=${offset}`);
+    if (my !== seq || !$('#log')) return;
+    $('#htotal').textContent = N(r.total, '1 action', '{0} actions');
+    const html = r.rows.map((x) => {
+      const t = logText(x), g = group(x.action), d = dm(x.at, { weekday: 'long', day: 'numeric', month: 'long' }), head = d === day ? '' : `<h3 class="day">${d}</h3>`; day = d;
+      const inner = `<i class="dot g-${g}">${svg(HICON[g])}</i><span class="mid"><b>${esc(t.title)}</b>${t.more ? `<small>${esc(t.more)}</small>` : ''}${t.rows}</span><span class="by"><b>${esc(x.by)}</b><small>${new Date(x.at).toLocaleTimeString(LOC, { hour: 'numeric', minute: '2-digit' })}</small></span>`;
+      return head + (x.ticket_no ? `<button class="log" data-tk="${x.ticket_id}">${inner}</button>` : `<div class="log">${inner}</div>`);
+    }).join('');
+    if (more) $('#log').insertAdjacentHTML('beforeend', html); else $('#log').innerHTML = html || '<p class="empty">' + L('No actions match this search.') + '</p>';
+    offset += r.rows.length; $('#hmore').hidden = offset >= r.total;
+  };
+  $('#log').onclick = (e) => { const b = e.target.closest('[data-tk]'); if (b) showTicket(+b.dataset.tk).catch((x) => toast(x.message, true)); };
+  $$('[data-hr]').forEach((b) => { b.onclick = () => { hrange = b.dataset.hr === 'x' ? 'x' : +b.dataset.hr; go('settings'); }; });
+  const f = $('.filters'); let timer;
+  f.onsubmit = (e) => e.preventDefault();
+  f.oninput = () => { if (!f.checkValidity()) return; hf = values(f); clearTimeout(timer); timer = setTimeout(() => load().catch((e) => toast(e.message, true)), 250); };
+  $('#hmore').onclick = guard(() => load(true));
+  await load();
+}
 
 // ---------- tetapan ----------
 let tab = 'signal';
@@ -753,9 +953,10 @@ async function settingsPage() {
   clearInterval(pageTimer);
   const { config: c, protocols } = await api('config');
   if (page !== 'settings') return;
-  $('main').innerHTML = `<div class="head"><h1>${L('Settings')}</h1><div class="chips">${[['signal', 'Indicator'], ['slip', L('General')], ['users', L('Users')]].map(([k, v]) => `<button data-tab="${k}" aria-pressed="${k === tab}">${v}</button>`).join('')}</div></div><div id="pane"></div>`;
+  $('main').innerHTML = `<div class="head"><h1>${L('Settings')}</h1><div class="chips">${[['signal', 'Indicator'], ['slip', L('General')], ['users', L('Users')], ['history', L('Activity')]].map(([k, v]) => `<button data-tab="${k}" aria-pressed="${k === tab}">${v}</button>`).join('')}</div></div><div id="pane"></div>`;
+  $('[data-tab][aria-pressed=true]').scrollIntoView({ inline: 'center', block: 'nearest' });
   $$('[data-tab]').forEach((b) => { b.onclick = () => { tab = b.dataset.tab; go('settings'); }; });
-  await ({ signal: signalTab, slip: slipTab, users: usersTab })[tab](c, protocols);
+  await ({ signal: signalTab, slip: slipTab, users: usersTab, history: historyTab })[tab](c, protocols);
 }
 const inp = (c, k, label, extra = '', hint = '') => `<label>${label}<input name="${k}" value="${esc(c[k])}" ${extra}>${hint && `<small>${hint}</small>`}</label>`;
 const NUM = 'type="number" required step="any"';
@@ -811,7 +1012,7 @@ async function signalTab(c, protocols) {
   diag(); pageTimer = setInterval(diag, 1000);
 }
 async function slipTab(c) {
-  $('#pane').innerHTML = `<form class="card" style="max-width:620px"><h2>${L('System and company')}</h2>${inp(c, 'system', L('System name'), 'required maxlength="40"', L('Shown on the login page, menu and browser tab'))}${inp(c, 'company', L('Company name'), 'required', L('Shown on printed slips'))}${inp(c, 'address', L('Address'))}<button class="btn pri save">${L('Save')}</button></form>`;
+  $('#pane').innerHTML = `<form class="card" style="max-width:620px"><h2>${L('System and company')}</h2>${inp(c, 'system', L('System name'), 'required maxlength="40"', L('Shown on the login page, menu and browser tab'))}${inp(c, 'company', L('Company name'), 'required', L('Shown on printed slips'))}${inp(c, 'address', L('Address'))}${inp(c, 'tareLimit', L('Empty weight warning (kg)'), 'type="number" required step="any" min="10"', L('Warn when a lorry is this much lighter or heavier than its usual empty weight'))}<button class="btn pri save">${L('Save')}</button></form>`;
   $('#pane form').onsubmit = guard(async (e) => { const v = values(e.target); await api('config', v); company = v.company; system = document.title = v.system; $('.brand span').innerHTML = brand(); toast(L('Details saved')); });
 }
 async function usersTab() {

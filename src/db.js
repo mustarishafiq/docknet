@@ -11,7 +11,7 @@ const DEFAULTS = {
   source: 'sim', serialPath: 'COM1', baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1,
   tcpHost: '192.168.1.100', tcpPort: 4001,
   protocol: 'ascii', pattern: '([+-]?\\s*\\d+)', pollCommand: '', pollMs: 500,
-  stableMs: 3000, tolerance: 10, minWeight: 500, capacity: 80000, staleMs: 2000,
+  stableMs: 3000, tolerance: 10, minWeight: 500, capacity: 80000, staleMs: 2000, tareLimit: 300,
 };
 
 const NO_SIM = "AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'";
@@ -37,6 +37,7 @@ class AppError extends Error {
 class Store {
   constructor(dir) {
     this.dir = dir;
+    this.rules = { withSim: true, tareLimit: DEFAULTS.tareLimit }; // ditetapkan oleh server mengikut tetapan
     fs.mkdirSync(dir, { recursive: true });
     this.db = new DatabaseSync(path.join(dir, 'weighbridge.db'));
     // FULL: rekod yang sudah disahkan tidak hilang jika bekalan elektrik terputus.
@@ -77,6 +78,7 @@ class Store {
     this.column('tickets', 'vehicle', "TEXT NOT NULL DEFAULT 'lori'");
     this.column('tickets', 'in_dw', 'REAL'); this.column('tickets', 'out_driver', 'TEXT'); this.column('tickets', 'out_dw', 'REAL');
     this.column('weighings', 'driver', "TEXT NOT NULL DEFAULT ''"); this.column('weighings', 'dw', 'REAL');
+    this.initLists();
   }
   column(table, name, type) {
     if (!this.all(`PRAGMA table_info(${table})`).some((c) => c.name === name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
@@ -135,6 +137,7 @@ class Store {
   saveDriver({ id, name, party, active, weight, confirm }, user) {
     return this.tx(() => {
       const old = id ? this.driver(id) : null;
+      if (party) party = this.known('party', party);
       if (name != null) {
         const same = this.get('SELECT id FROM drivers WHERE name=?', name);
         if (same && same.id !== id) throw new AppError(409, 'exists', `${name} is already registered. Add a full name or nickname to tell them apart.`);
@@ -168,6 +171,8 @@ class Store {
   openTicket(f, w, user) {
       const dup = this.get("SELECT ticket_no FROM tickets WHERE plate=? AND status='open'", f.plate);
       if (dup) throw new AppError(409, 'already_in', `${f.plate} is still on site (${dup.ticket_no}). Do the weigh out first.`);
+      f = { ...f, party: this.known('party', f.party), product: this.known('product', f.product) };
+      this.knownLorry(f.plate, f.vehicle, f.party);
       const now = Date.now(), day = localDay(now);
       const { n } = this.get('INSERT INTO counters VALUES (?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n', day);
       const r = this.run(`INSERT INTO tickets (ticket_no,status,vehicle,type,plate,party,product,driver,do_no,remarks,in_weight,in_at,in_by,in_source,in_raw,in_dw)
@@ -175,10 +180,12 @@ class Store {
       w.value, now, user.name, w.source, w.raw ?? null, this.driverWeight(f.driver, f.driver_off));
       return Number(r.lastInsertRowid);
   }
-  weighIn(f, w, user, after = () => {}) {
+  weighIn(f, w, user, after = () => {}, confirm = false) {
     return this.tx(() => {
       const id = this.openTicket(f, w, user);
-      this.audit(user.username, 'weigh_in', id, w);
+      // Lori yang datang mengambil barang masuk kosong, jadi berat masuk ialah berat kosongnya
+      if (f.type === 'dispatch') this.warn([this.tareWarning(f.plate, f.vehicle, r3(w.value - (this.ticket(id).in_dw ?? 0)))], confirm);
+      this.audit(user.username, 'weigh_in', id, { ...w, confirmed: !!confirm });
       after(id);
       return this.ticket(id);
     });
@@ -191,12 +198,11 @@ class Store {
       const driver = this.driverName(f.driver || t.driver), dw = this.driverWeight(driver, f.driver_off, [{ driver: t.driver, dw: t.in_dw }]);
       const [inW, outW] = lessDriver([{ weight: t.in_weight, dw: t.in_dw }, { weight: w.value, dw }]);
       const diff = t.type === 'receive' ? inW - outW : outW - inW;
-      if (diff <= 0 && !confirm) {
-        throw new AppError(409, 'direction', t.type === 'receive'
-          ? 'A delivery lorry should be lighter on the way out, but the weight out is the same or higher.'
-          : 'A collection lorry should be heavier on the way out, but the weight out is the same or lower.');
-      }
       const gross = Math.max(inW, outW), tare = Math.min(inW, outW);
+      this.warn([diff <= 0 && ['direction', t.type === 'receive'
+        ? 'A delivery lorry should be lighter on the way out, but the weight out is the same or higher.'
+        : 'A collection lorry should be heavier on the way out, but the weight out is the same or lower.'],
+      t.type === 'receive' && diff > 0 && this.tareWarning(t.plate, t.vehicle, tare)], confirm);
       this.run(`UPDATE tickets SET status='closed',out_weight=?,out_at=?,out_by=?,out_source=?,out_raw=?,gross=?,tare=?,net=?,do_no=?,remarks=?,out_driver=?,out_dw=? WHERE id=?`,
         w.value, Date.now(), user.name, w.source, w.raw ?? null, gross, tare, Math.round((gross - tare) * 1000) / 1000, f.do_no || t.do_no, f.remarks || t.remarks, driver, dw, id);
       this.audit(user.username, 'weigh_out', id, { ...w, confirmed: !!confirm });
@@ -212,6 +218,7 @@ class Store {
       this.assertUnused(id, 0, boxes);
       this.run("UPDATE tickets SET status='void',void_reason=? WHERE id=?", reason, id);
       this.refreshAround(boxes.map((b) => b.id), true);
+      this.prune();
       this.audit(user.username, 'void', id, { reason });
       return this.ticket(id);
     });
@@ -227,7 +234,7 @@ class Store {
     const index = new Map(byDay.map((x) => [localDay(x.day), x]));
     const group = (key) => {
       const m = new Map();
-      for (const t of rows) { const k = t[key] || 'Not specified'; const g = m.get(k) || { name: k, net: 0, count: 0 }; g.net += t.net; g.count++; m.set(k, g); }
+      for (const t of rows) { const k = t[key] || 'Not specified', low = k.toLowerCase(); const g = m.get(low) || { name: k, net: 0, count: 0 }; g.net += t.net; g.count++; m.set(low, g); }
       return [...m.values()].sort((a, b) => b.net - a.net).slice(0, 6);
     };
     let minutes = 0;
@@ -319,7 +326,7 @@ class Store {
       if (first) id = this.openTicket({ ...f, vehicle: 'container', type: 'dispatch' }, w, user);
       const t = this.ticket(id);
       if (t.status !== 'open' || t.vehicle !== 'container') throw new AppError(409, 'not_open', 'This ticket is already closed or voided');
-      const before = this.ticketBoxes(id);
+      const before = this.ticketBoxes(id), knew = first ? null : solve(this.equations(...this.related([id]))).truck(id);
       if (!first) this.run('UPDATE tickets SET do_no=?,remarks=? WHERE id=?', f.do_no || t.do_no, f.remarks || t.remarks, id);
       const driver = this.driverName(f.driver || t.driver), dw = this.driverWeight(driver, f.driver_off, this.weighings(id));
       const wid = Number(this.run('INSERT INTO weighings (ticket_id,weight,at,by,source,raw,driver,dw) VALUES (?,?,?,?,?,?,?,?)', id, w.value, Date.now(), user.name, w.source, w.raw ?? null, driver, dw).lastInsertRowid);
@@ -329,7 +336,7 @@ class Store {
         if (b?.status === 'truck' && this.boxTickets(b.id)[0] !== id) throw new AppError(409, 'on_other', `${u.number} is recorded on another lorry`);
         if (b && b.kind !== u.kind) throw new AppError(409, 'kind', `${u.number} is already recorded as a ${b.kind === 'trailer' ? 'chassis' : 'container'}`);
         if (!b) b = { id: Number(this.run('INSERT INTO boxes (kind,number,state) VALUES (?,?,?)', u.kind, u.number, u.state).lastInsertRowid), size: '', party: '', product: '' };
-        this.run('UPDATE boxes SET size=?,product=?,party=? WHERE id=?', u.size || b.size, u.product || b.product, b.party || t.party, b.id);
+        this.run('UPDATE boxes SET size=?,product=?,party=? WHERE id=?', u.size || b.size, this.known('product', u.product) || b.product, b.party || t.party, b.id);
         this.run('INSERT INTO weighing_units VALUES (?,?,?)', wid, b.id, u.state);
       }
       this.refreshAround([...new Set([...before, ...this.ticketBoxes(id)].map((x) => x.id))]);
@@ -341,7 +348,8 @@ class Store {
         if (b.net != null && b.net <= 0) wrong(`${b.number} is no heavier loaded than empty.`);
       }
       const { residual } = solve(this.equations(id));
-      if (residual > limit && !confirm) throw new AppError(409, 'check', `This weight differs by ${Math.round(residual)} kg from an earlier weighing with the same load.`);
+      this.warn([residual > limit && ['check', `This weight differs by ${Math.round(residual)} kg from an earlier weighing with the same load.`],
+        knew == null && this.tareWarning(t.plate, 'container', s.truck(id))], confirm);
       this.audit(user.username, 'weigh_container', id, { ...w, units: f.units, confirmed: !!confirm });
       after(id);
       const out = this.visit(id);
@@ -399,7 +407,7 @@ class Store {
       } else {
         if (b.status !== 'yard') throw new AppError(409, 'not_yard', 'This unit is not in the yard');
         if (f.removed) this.run("UPDATE boxes SET removed=?,out_at=? WHERE id=?", f.removed, Date.now(), id);
-        else this.run('UPDATE boxes SET state=?,marked_at=?,product=?,party=? WHERE id=?', f.state, Date.now(), f.product, f.party, id);
+        else this.run('UPDATE boxes SET state=?,marked_at=?,product=?,party=? WHERE id=?', f.state, Date.now(), this.known('product', f.product), this.known('party', f.party), id);
       }
       this.refreshAround([id]);
       this.audit(user.username, 'box', b.in_ticket, { box: b.number, ...f });
@@ -428,8 +436,8 @@ class Store {
     };
   }
   suggestions() {
-    const top = (c) => this.all(`SELECT ${c} v FROM tickets WHERE ${c}<>'' GROUP BY ${c} ORDER BY MAX(id) DESC LIMIT 200`).map((r) => r.v);
-    return { plate: top('plate'), party: top('party'), product: top('product') };
+    const names = (kind) => this.names(kind).filter((x) => x.active).map((x) => x.name);
+    return { plate: this.lorries().filter((l) => l.active).slice(0, 300).map((l) => l.plate), party: names('party'), product: names('product') };
   }
 
   // Satu salinan penuh sehari, simpan 30 terakhir.
@@ -444,4 +452,5 @@ class Store {
     for (const f of fs.readdirSync(dir).filter((x) => /^weighbridge-\d{8}\.db$/.test(x)).sort().slice(0, -30)) fs.rmSync(path.join(dir, f));
   }
 }
+Object.assign(Store.prototype, require('./lists')(AppError));
 module.exports = { Store, AppError, DEFAULTS };
