@@ -43,6 +43,12 @@ module.exports = (ctx) => {
     return { type: kind(b.type), party: nameText(b.party), from, to };
   }
 
+  const monthOf = (b) => { const f = invoiceFields(b), a = new Date(f.from), z = new Date(f.to - 1); need(a.getMonth() === z.getMonth() && a.getFullYear() === z.getFullYear(), 'Choose one month'); return f; };
+  const auto = (v) => { // hantar terus jika dihidupkan; invois tetap dikeluarkan walaupun belum boleh dihantar
+    const c = cfg(), x = c.mi !== 'off' && c.miAuto && mi.view(v).mi.need;
+    if (x && !x.self && !x.ref) { try { mi.queue(v, true); } catch (e) { console.error('MyInvois:', e.message); } }
+    return mi.view(store.invoice(v.id));
+  };
   const siteId = (q) => (q.get('site') ? id(q.get('site'), 'Site') : null);
   const head = () => { if (cfg().hubRole !== 'head') throw new AppError(409, 'not_head', 'This DockNet is not a head office'); };
   const siteOf = (key) => { const s = cfg().hubRole === 'head' && store.siteByKey(key); if (cfg().hubRole !== 'head') throw new AppError(404, 'not_found', 'Not found'); if (!s) throw new AppError(401, 'key', 'The head office rejected the key'); return s; };
@@ -119,19 +125,27 @@ module.exports = (ctx) => {
       need(f.product, 'Choose a product'); return store.savePrice(f, user);
     } },
     'GET /api/unbilled': { admin: true, fn: ({ q }) => { const f = invoiceFields(Object.fromEntries(q)); return f.party || q.get('list') ? store.billable(f) : store.unbilled(f); } },
-    'GET /api/invoices': { admin: true, fn: ({ q }) => store.invoices({ q: text(q.get('q')), status: ['issued', 'paid', 'void', 'late', 'mi_bad'].includes(q.get('status')) ? q.get('status') : '', type: ['receive', 'dispatch'].includes(q.get('type')) ? q.get('type') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
+    'GET /api/invoices': { admin: true, fn: ({ q }) => store.invoices({ q: text(q.get('q')), status: ['issued', 'paid', 'void', 'late', 'mi_bad', 'cn', 'con'].includes(q.get('status')) ? q.get('status') : '', type: ['receive', 'dispatch'].includes(q.get('type')) ? q.get('type') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
     'GET /api/invoice': { admin: true, fn: ({ q }) => mi.view(store.invoice(id(q.get('id'), 'Invoice'))) },
     'POST /api/invoice': { admin: true, fn: async ({ body, user }) => {
       if (body.id) {
         const act = oneOf(body.act, ['paid', 'unpaid', 'void'], 'Action'), why = text(body.reason, 200); need(act !== 'void' || why.length >= 5, 'Enter why it is voided');
-        const n = id(body.id, 'Invoice'); if (act === 'void') { need(store.invoice(n).status !== 'void', 'The invoice is already voided'); await mi.cancel(n, why, body.noted === true); }
+        const n = id(body.id, 'Invoice'); if (act === 'void') { store.assertVoid(store.invoice(n)); await mi.cancel(n, why, body.noted === true); }
         return mi.view(store.markInvoice(n, act, why, user));
       }
       need(body.skip == null || (Array.isArray(body.skip) && body.skip.length <= 5000), 'The list is not valid');
       const c = cfg();
       const v = store.issue({ ...invoiceFields(body), skip: (body.skip || []).map(String), due: body.due ? dayStart(body.due) : null, notes: text(body.notes, 400), tax_name: c.taxName, tax_rate: c.taxRate, currency: c.currency }, user);
-      if (c.mi !== 'off' && c.miAuto && v.type === 'dispatch') { try { mi.queue(v, true); } catch (e) { console.error('MyInvois:', e.message); } }
-      return mi.view(store.invoice(v.id));
+      return auto(v);
+    } },
+    'POST /api/credit': { admin: true, fn: ({ body, user }) => {
+      const reason = text(body.reason, 200); need(reason.length >= 5, 'Enter the reason for the credit'); need(body.items == null || (Array.isArray(body.items) && body.items.length <= 5000), 'The list is not valid');
+      return auto(store.credit({ id: id(body.id, 'Invoice'), reason, again: body.again === true, ...(body.items ? { items: body.items.map(String) } : { amount: numberIn(body.amount, 0.01, 1e12, 'Amount') }) }, user));
+    } },
+    'GET /api/combine': { admin: true, fn: ({ q }) => store.combinable(monthOf(Object.fromEntries(q)), cfg()) },
+    'POST /api/combine': { admin: true, fn: ({ body, user }) => {
+      need(body.skip == null || (Array.isArray(body.skip) && body.skip.length <= 5000), 'The list is not valid'); mi.ready();
+      const v = store.combine({ ...monthOf(body), skip: (body.skip || []).map(String) }, cfg(), user); mi.queue(v); return mi.view(store.invoice(v.id));
     } },
 
     // --- MyInvois ---
@@ -207,7 +221,7 @@ module.exports = (ctx) => {
       return { data: store.all("SELECT id FROM tickets WHERE id>? AND (?='' OR status=?) AND in_at>=? AND in_at<? ORDER BY id LIMIT ?", after, st, st, from, to, limit).map((t) => store.publicTicket(t.id)) };
     },
     'GET tickets/:id': ({ n }) => store.publicTicket(n),
-    'GET invoices': ({ q }) => { const { limit, after } = page(q); return { data: store.all('SELECT id FROM invoices WHERE id>? ORDER BY id LIMIT ?', after, limit).map((v) => store.publicInvoice(store.invoice(v.id))) }; },
+    'GET invoices': ({ q }) => { const { limit, after } = page(q); return { data: store.all('SELECT id FROM invoices WHERE id>? AND doc=? ORDER BY id LIMIT ?', after, { credit_note: 'cn', combined: 'con' }[q.get('document')] || '', limit).map((v) => store.publicInvoice(store.invoice(v.id))) }; },
     'GET invoices/:id': ({ n }) => store.publicInvoice(store.invoice(n)),
     'GET orders': ({ q }) => ({ data: store.orders(['open', 'closed'].includes(q.get('status')) ? q.get('status') : '').map(orderOut) }),
     'GET weighbridges': () => ({ data: [...units.values()].map((u) => { const s = u.snapshot(); return { id: u.id, name: u.row.name, branch: u.row.site, status: { low: 'empty', ready: 'stable', locked: 'recorded' }[s.status] || s.status, weight_kg: s.value }; }) }),
@@ -242,7 +256,7 @@ module.exports = (ctx) => {
       photoDays: n('photoDays', 0, 3650, 'Days to keep pictures', true), plateUrl: t('plateUrl', 300), smtpHost: t('smtpHost', 200), smtpPort: n('smtpPort', 1, 65535, 'Port', true), smtpUser: t('smtpUser', 200), mailFrom: t('mailFrom', 200), mailSlips: !!c.mailSlips, reportTo: t('reportTo', 400), reportTime: isTime(c.reportTime), reportLang: c.reportLang === 'ms' ? 'ms' : 'en',
       hookUrl: t('hookUrl', 500), cloud: oneOf(c.cloud, ['off', 'folder', 's3', 'webdav'], 'Backup location'), cloudFolder: t('cloudFolder', 400), cloudUrl: t('cloudUrl', 300), cloudBucket: t('cloudBucket', 100), cloudRegion: t('cloudRegion', 40), cloudPath: t('cloudPath', 200), cloudUser: t('cloudUser', 200), cloudPhotos: !!c.cloudPhotos,
       hubRole: oneOf(c.hubRole, ['off', 'site', 'head'], 'Role'), hubUrl: t('hubUrl', 300), hubLists: !!c.hubLists,
-      mi: oneOf(c.mi, ['off', 'test', 'live'], 'MyInvois'), miId: t('miId', 200), miAuto: !!c.miAuto, miTaxType: oneOf(c.miTaxType, ['01', '02'], 'Tax type'), miClass: t('miClass', 3) || '022', coTin: up('coTin', 20), coBrn: up('coBrn', 24), coSst: up('coSst', 35), coMsic: t('coMsic', 5), coActivity: t('coActivity', 200), coCity: t('coCity', 50), coPost: t('coPost', 5), coState: t('coState', 2),
+      mi: oneOf(c.mi, ['off', 'test', 'live'], 'MyInvois'), miId: t('miId', 200), miAuto: !!c.miAuto, miBig: !!c.miBig, miTaxType: oneOf(c.miTaxType, ['01', '02'], 'Tax type'), miClass: t('miClass', 3) || '022', coTin: up('coTin', 20), coBrn: up('coBrn', 24), coSst: up('coSst', 35), coMsic: t('coMsic', 5), coActivity: t('coActivity', 200), coCity: t('coCity', 50), coPost: t('coPost', 5), coState: t('coState', 2),
     };
     need(out.slotTo > out.slotFrom, 'The closing time must be after the opening time');
     for (const k of ['plateUrl', 'hookUrl', 'cloudUrl', 'hubUrl']) need(!out[k] || urlOk(out[k]), 'Enter an address starting with http:// or https://, without the username and password');

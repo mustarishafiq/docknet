@@ -2,6 +2,7 @@
 // Harga, invois, kunci API dan kerja penghantaran (emel, webhook). Kaedah ini digabungkan ke dalam Store.
 const crypto = require('node:crypto');
 const { linkOf } = require('./myinvois');
+const { CREDITED, COMBO } = require('./notes');
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const sen = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const PREFIX = { dispatch: 'INV', receive: 'PS' };
@@ -52,9 +53,9 @@ module.exports = (AppError) => ({
     return o?.price ?? this.get("SELECT price FROM prices WHERE type=? AND product=? AND party IN (?,'') AND since<=? ORDER BY party<>'' DESC, since DESC LIMIT 1", type, product, party, at)?.price ?? null;
   },
 
-  // --- invois: berat bersih x harga setan. Tiket yang sudah diinvois tidak disenaraikan lagi ---
+  // --- invois: berat bersih x harga satu tan. Tiket yang sudah diinvois tidak disenaraikan lagi ---
   billable({ type, party, from, to }) {
-    const sim = (c) => (this.rules.withSim ? '' : c), free = (p, id) => `NOT EXISTS (SELECT 1 FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.status<>'void' AND l.item='${p}'||${id})`;
+    const sim = (c) => (this.rules.withSim ? '' : c), free = (p, id) => `NOT EXISTS (SELECT 1 FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.status<>'void' AND l.free=0 AND l.item='${p}'||${id})`;
     const rows = [...this.all(`SELECT 't'||id item,id ticket_id,ticket_no,plate,out_at at,product,'' unit,net,party,order_id FROM tickets WHERE status='closed' AND vehicle<>'container' AND net>0 AND type=? AND (?='' OR party=? COLLATE NOCASE) AND out_at>=? AND out_at<? AND ${free('t', 'tickets.id')} ${sim("AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'")}`, type, party, party, from, to),
       ...this.all(`SELECT 'b'||b.id item,t.id ticket_id,t.ticket_no,t.plate,b.out_at at,b.product,b.number unit,b.net,b.party,t.order_id FROM boxes b JOIN tickets t ON t.id=${type === 'receive' ? 'b.in_ticket' : 'b.out_ticket'} WHERE b.status='out' AND b.out_ticket IS NOT NULL AND b.net>0 AND b.type=? AND (?='' OR b.party=? COLLATE NOCASE) AND b.out_at>=? AND b.out_at<? AND ${free('b', 'b.id')} ${sim('AND b.sim=0')}`, type, party, party, from, to)];
     return rows.sort((a, b) => a.at - b.at).map((r) => { const price = this.priceOf(type, r.product, r.party, r.at, r.order_id); return { ...r, price, amount: price == null ? null : sen(r.net / 1000 * price) }; });
@@ -71,11 +72,10 @@ module.exports = (AppError) => ({
       if (!rows.length) throw new AppError(409, 'empty', 'There are no tickets to invoice');
       const none = [...new Set(rows.filter((r) => r.price == null).map((r) => r.product || 'Not specified'))];
       if (none.length) throw new AppError(409, 'no_price', `Set a price for ${none.join(', ')} first`);
-      const now = Date.now(), year = new Date().getFullYear(), pre = PREFIX[type], { n } = this.get('INSERT INTO counters VALUES (?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n', pre + year);
-      const subtotal = sen(rows.reduce((a, r) => a + r.amount, 0)), tax = sen(subtotal * tax_rate / 100), who = this.get('SELECT * FROM parties WHERE name=?', party);
-      const id = Number(this.run('INSERT INTO invoices (no,type,party,address,at,due,since,until,net,subtotal,tax_name,tax_rate,tax,total,currency,notes,by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', `${pre}-${year}-${String(n).padStart(4, '0')}`, type, who?.name || party, who?.address || '', now, due, from, to - 1,
-        Math.round(rows.reduce((a, r) => a + r.net, 0) * 1000) / 1000, subtotal, tax_name, tax_rate, tax, sen(subtotal + tax), currency, notes, user.name).lastInsertRowid);
-      for (const r of rows) this.run('INSERT INTO invoice_lines VALUES (?,?,?,?,?,?,?,?,?,?,?)', id, r.item, r.ticket_id, r.ticket_no, r.plate, r.at, r.product, r.unit, r.net, r.price, r.amount);
+      const who = this.get('SELECT * FROM parties WHERE name=?', party); if (type === 'receive' && who?.selfb && !who.sst) tax_rate = 0; // hanya pembekal berdaftar SST boleh mengenakan cukai
+      const now = Date.now(), subtotal = sen(rows.reduce((a, r) => a + r.amount, 0)), tax = sen(subtotal * tax_rate / 100);
+      const id = this.addDoc({ no: this.nextNo(PREFIX[type]), type, party: who?.name || party, address: who?.address || '', at: now, due, since: from, until: to - 1, net: Math.round(rows.reduce((a, r) => a + r.net, 0) * 1000) / 1000, subtotal, tax_name, tax_rate, tax, total: sen(subtotal + tax), currency, notes, by: user.name },
+        rows.map(({ item, ticket_id, ticket_no, plate, at, product, unit, net, price, amount }) => ({ item, ticket_id, ticket_no, plate, at, product, unit, net, price, amount })));
       const v = this.invoice(id);
       this.audit(user.username, 'invoice', null, { name: v.no, act: 'issued', total: v.total });
       this.event('invoice.issued', () => this.publicInvoice(v));
@@ -85,30 +85,34 @@ module.exports = (AppError) => ({
   invoice(id) {
     const v = this.get('SELECT * FROM invoices WHERE id=?', id);
     if (!v) throw new AppError(404, 'not_found', 'Invoice not found');
-    return { ...v, lines: this.all('SELECT * FROM invoice_lines WHERE invoice_id=? ORDER BY at, rowid', id), contact: this.get('SELECT phone,email,tin,id_type,id_no,sst FROM parties WHERE name=?', v.party) || {} };
+    return { ...v, ...this.linksOf(v), lines: this.all('SELECT * FROM invoice_lines WHERE invoice_id=? ORDER BY at, rowid', id), contact: this.get('SELECT phone,email,tin,id_type,id_no,sst,selfb FROM parties WHERE name=?', v.party) || {} };
   },
   invoices({ q = '', status = '', type = '', limit = 100, offset = 0 }) {
-    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`, late = status === 'late', mi = status === 'mi_bad', w = `FROM invoices WHERE (?='' OR status=?) AND (?='' OR type=?) AND (no LIKE ? ESCAPE '\\' OR party LIKE ? ESCAPE '\\') ${late ? 'AND due<' + new Date().setHours(0, 0, 0, 0) : mi ? "AND mi_status='invalid' AND status<>'void'" : ''}`, s = late ? 'issued' : mi ? '' : status, a = [s, s, type, type, like, like];
-    const sum = (t) => this.get("SELECT COALESCE(SUM(total),0) n, COALESCE(SUM(CASE WHEN due<? THEN total END),0) late FROM invoices WHERE status='issued' AND type=?", new Date().setHours(0, 0, 0, 0), t);
-    return { rows: this.all(`SELECT * ${w} ORDER BY id DESC LIMIT ? OFFSET ?`, ...a, limit, offset), total: this.get(`SELECT COUNT(*) n ${w}`, ...a).n, owed: sum('dispatch'), owing: sum('receive') };
+    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`, day = new Date().setHours(0, 0, 0, 0), open = `i.doc='' AND i.status='issued'`, late = `${open} AND i.due<${day} AND i.total>${CREDITED}`;
+    const by = { issued: `${open} AND i.total>${CREDITED}`, late, paid: "i.doc='' AND i.status='paid'", void: "i.status='void'", mi_bad: "i.mi_status='invalid' AND i.status<>'void'", cn: "i.doc='cn'", con: "i.doc='con'" }[status] || '1';
+    const w = `FROM invoices i WHERE ${by} AND (?='' OR i.type=?) AND (i.no LIKE ? ESCAPE '\\' OR i.party LIKE ? ESCAPE '\\')`, a = [type, type, like, like];
+    const sum = (t) => this.get(`SELECT COALESCE(ROUND(SUM(i.total-${CREDITED}),2),0) n, COALESCE(ROUND(SUM(CASE WHEN i.due<? THEN i.total-${CREDITED} END),2),0) late FROM invoices i WHERE ${open} AND i.type=?`, day, t);
+    return { rows: this.all(`SELECT i.*, ${CREDITED} credited, (SELECT c.mi_status ${COMBO}i.id) combo_mi ${w} ORDER BY i.id DESC LIMIT ? OFFSET ?`, ...a, limit, offset), total: this.get(`SELECT COUNT(*) n ${w}`, ...a).n, owed: sum('dispatch'), owing: sum('receive') };
   },
   markInvoice(id, act, reason, user) {
     return this.tx(() => {
       const v = this.invoice(id);
-      if (v.status === 'void') throw new AppError(409, 'void', 'The invoice is already voided');
+      if (act === 'void') this.assertVoid(v); else if (v.status === 'void') throw new AppError(409, 'void', 'The invoice is already voided');
+      if (act !== 'void' && v.doc) throw new AppError(409, 'no_pay', 'Only an invoice can be marked as paid');
+      if (act === 'void' && v.doc === 'cn') this.undoCredit(v);
       if (act === 'paid') this.run("UPDATE invoices SET status='paid',paid_at=? WHERE id=?", Date.now(), id);
       else if (act === 'unpaid') this.run("UPDATE invoices SET status='issued',paid_at=NULL WHERE id=?", id);
       else this.run("UPDATE invoices SET status='void',void_reason=? WHERE id=?", reason, id);
       this.audit(user.username, 'invoice', null, { name: v.no, act, reason });
       const now = this.invoice(id);
-      this.event(`invoice.${act}`, () => this.publicInvoice(now));
+      this.event(`${{ cn: 'credit_note', con: 'combined_invoice' }[v.doc] || 'invoice'}.${act}`, () => this.publicInvoice(now));
       return now;
     });
   },
   // Berat atau butiran yang sudah diinvois tidak boleh berubah di belakang tabir.
   assertUnbilled(ticketId, boxes = []) {
     const items = [`t${ticketId}`, ...boxes.map((b) => `b${b.id}`)];
-    const v = this.get(`SELECT i.no FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.status<>'void' AND l.item IN (${items.map(() => '?').join(',')})`, ...items);
+    const v = this.get(`SELECT i.no FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.status<>'void' AND l.free=0 AND l.item IN (${items.map(() => '?').join(',')})`, ...items);
     if (v) throw new AppError(409, 'invoiced', `This is already in invoice ${v.no}. Void that invoice first.`);
   },
 
@@ -141,7 +145,7 @@ module.exports = (AppError) => ({
   },
   publicInvoice(v) {
     const iso = (n) => (n ? new Date(n).toISOString() : null);
-    return { id: v.id, no: v.no, kind: v.type === 'dispatch' ? 'sale' : 'purchase', status: v.status, company: v.party, issued_at: iso(v.at), due_at: iso(v.due), currency: v.currency, net_kg: v.net, subtotal: v.subtotal, tax_name: v.tax_name, tax_rate: v.tax_rate, tax: v.tax, total: v.total, myinvois: v.mi_status ? { status: v.mi_status, test: v.mi_env === 'test', id: v.mi_uuid, link: linkOf(v) } : null,
+    return { id: v.id, no: v.no, document: { cn: 'credit_note', con: 'combined' }[v.doc] || 'invoice', kind: v.type === 'dispatch' ? 'sale' : 'purchase', ...(v.doc === 'cn' ? { for_invoice: v.ref?.no ?? null, reason: v.notes } : { credited: v.credited ?? 0 }), status: v.status, company: v.party, issued_at: iso(v.at), due_at: iso(v.due), currency: v.currency, net_kg: v.net, subtotal: v.subtotal, tax_name: v.tax_name, tax_rate: v.tax_rate, tax: v.tax, total: v.total, myinvois: v.mi_status ? { status: v.mi_status, test: v.mi_env === 'test', id: v.mi_uuid, link: linkOf(v) } : null,
       ...(v.lines ? { lines: v.lines.map((l) => ({ ticket_no: l.ticket_no, plate: l.plate, unit: l.unit || null, at: iso(l.at), product: l.product, net_kg: l.net, price_per_tonne: l.price, amount: l.amount })) } : {}) };
   },
 

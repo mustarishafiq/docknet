@@ -19,7 +19,7 @@ const DEFAULTS = {
   smtpHost: '', smtpPort: 587, smtpUser: '', smtpPass: '', mailFrom: '', mailSlips: false, reportTo: '', reportTime: '18:00', reportLang: 'en',
   hookUrl: '', hookSecret: '', cloud: 'off', cloudFolder: '', cloudUrl: '', cloudBucket: '', cloudRegion: '', cloudPath: '', cloudUser: '', cloudPass: '', backupPass: '', cloudPhotos: false,
   hubRole: 'off', hubUrl: '', hubKey: '', hubLists: false,
-  mi: 'off', miId: '', miSecret: '', miAuto: false, miTaxType: '01', miClass: '022', coTin: '', coBrn: '', coSst: '', coMsic: '', coActivity: '', coCity: '', coPost: '', coState: '',
+  mi: 'off', miId: '', miSecret: '', miAuto: false, miBig: false, miTaxType: '01', miClass: '022', coTin: '', coBrn: '', coSst: '', coMsic: '', coActivity: '', coCity: '', coPost: '', coState: '',
 };
 // Kata laluan dan token: disimpan di server sahaja. Tidak dihantar ke browser dan tidak ditulis dalam sejarah.
 const SECRETS = ['plateToken', 'smtpPass', 'hookSecret', 'cloudPass', 'backupPass', 'hubKey', 'miSecret'];
@@ -476,5 +476,5 @@ class Store {
     return { count: list.length, at: last ? fs.statSync(path.join(dir, last)).mtimeMs : null, folder: path.resolve(dir) };
   }
 }
-Object.assign(Store.prototype, require('./lists')(AppError), require('./ops')(AppError, DEFAULTS), require('./office')(AppError), require('./sites')(AppError));
+Object.assign(Store.prototype, require('./lists')(AppError), require('./ops')(AppError, DEFAULTS), require('./office')(AppError), require('./notes')(AppError), require('./sites')(AppError));
 module.exports = { Store, AppError, DEFAULTS, SECRETS, RULES };

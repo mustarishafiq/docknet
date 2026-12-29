@@ -20,7 +20,7 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 
 // Kod dalam database kekal; CSV memaparkan label.
 const SRC = { serial: 'Indicator', tcp: 'Indicator', sim: 'Simulated', manual: 'Manual' };
-const CODES = { vehicle: { lori: 'Lorry', container: 'Trailer', tank: 'Tanker' }, kind: { trailer: 'Chassis', container: 'Container' }, state: { empty: 'Empty', full: 'Loaded' }, type: { receive: 'Delivery', dispatch: 'Collection' },
+const CODES = { doc: { inv: 'Invoice', cn: 'Credit note', con: 'Combined invoice' }, vehicle: { lori: 'Lorry', container: 'Trailer', tank: 'Tanker' }, kind: { trailer: 'Chassis', container: 'Container' }, state: { empty: 'Empty', full: 'Loaded' }, type: { receive: 'Delivery', dispatch: 'Collection' },
   status: { open: 'On site', closed: 'Completed', void: 'Voided', truck: 'On lorry', yard: 'In the yard', out: 'Left', issued: 'Unpaid', paid: 'Paid' }, size: { '20 kaki': '20 ft', '40 kaki': '40 ft', 'Tank ISO': 'ISO tank' }, in_source: SRC, out_source: SRC };
 
 const text = (v, max = 80) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max);
@@ -277,7 +277,7 @@ function createApp({ dir, miHosts }) {
       return store.editTicket(numberIn(body.id, 1, 1e12, 'Ticket', true), f, user);
     } },
     // light=1: tanpa sejarah berat, untuk borang timbang
-    'GET /api/lists': { fn: ({ q, user }) => ({ limit: config.tareLimit, max: store.rules.limits, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party').map((p) => (user.role === 'admin' ? p : { ...p, tin: undefined, id_type: undefined, id_no: undefined, sst: undefined })), product: store.names('product'), apart: store.apart() }) },
+    'GET /api/lists': { fn: ({ q, user }) => ({ limit: config.tareLimit, max: store.rules.limits, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party').map((p) => (user.role === 'admin' ? p : { ...p, tin: undefined, id_type: undefined, id_no: undefined, sst: undefined, selfb: undefined })), product: store.names('product'), apart: store.apart() }) },
     'POST /api/lorry': { admin: true, fn: ({ body, user }) => {
       const id = body.id ? numberIn(body.id, 1, 1e12, 'Lorry', true) : null;
       if (id && body.remove) return store.saveLorry({ id, remove: true }, user);
@@ -294,7 +294,7 @@ function createApp({ dir, miHosts }) {
       else { f.name = nameText(body.name); need(f.name.length >= 2, 'Enter a name'); }
       if (f.name && body.kind === 'party' && body.phone !== undefined) f.contact = { address: text(body.address, 240), phone: text(body.phone, 40), email: text(body.email, 120) };
       if (f.contact && body.tin !== undefined) {
-        const up = (s, n) => text(s, n).toUpperCase().replace(/\s+/g, ''), x = Object.assign(f.contact, { tin: up(body.tin, 20), id_type: (ID_OK[body.id_type] && body.id_type) || 'BRN', id_no: up(body.id_no, 24), sst: up(body.sst, 35), city: text(body.city, 50), postcode: text(body.postcode, 10), state: /^(0[1-9]|1[0-6])$/.test(body.state) ? body.state : '', country: up(body.country, 3) || 'MYS' });
+        const up = (s, n) => text(s, n).toUpperCase().replace(/\s+/g, ''), x = Object.assign(f.contact, { tin: up(body.tin, 20), id_type: (ID_OK[body.id_type] && body.id_type) || 'BRN', id_no: up(body.id_no, 24), sst: up(body.sst, 35), city: text(body.city, 50), postcode: text(body.postcode, 10), state: /^(0[1-9]|1[0-6])$/.test(body.state) ? body.state : '', country: up(body.country, 3) || 'MYS', selfb: body.selfb ? 1 : 0 });
         if (x.id_type !== 'PASSPORT' && x.id_type !== 'ARMY') x.id_no = x.id_type === 'NRIC' ? x.id_no.replace(/-/g, '') : x.id_no;
         need(!x.tin || isTin(x.tin), 'The TIN is not valid. Example: C2584563200'); need(!x.id_no || ID_OK[x.id_type].test(x.id_no), 'The registration or IC number is not valid'); need(/^[A-Z]{3}$/.test(x.country), 'Use the 3-letter country code, for example MYS'); if (x.country !== 'MYS') x.state = '';
       }
@@ -390,8 +390,8 @@ function createApp({ dir, miHosts }) {
       ['Gross (kg)', 'gross'], ['Tare (kg)', 'tare'], ['Net (kg)', 'net'], ['Notes', 'remarks'], ['Weight on the DO (kg)', 'do_weight'], ['Weighbridge in', 'in_name'], ['Weighbridge out', 'out_name'], ['Void reason', 'void_reason']], store.siteTickets({ ...filter(q), site: more.siteId(q), limit: -1 }).rows.map((r) => (r.vehicle === 'container' ? { ...r, type: '' } : r)));
   }
   function invoicesCsv(q, res) {
-    const rows = store.all('SELECT i.no,i.type,i.status,i.party,i.at issued_at,i.due due_at,i.currency,i.tax_rate,i.tax,i.total,l.ticket_no,l.plate,l.unit,l.at line_at,l.product,l.net,l.price,l.amount FROM invoices i JOIN invoice_lines l ON l.invoice_id=i.id WHERE i.at>=? AND i.at<? ORDER BY i.id, l.rowid', dayStart(q.get('from')), dayStart(q.get('to'), 1));
-    sendCsv(q, res, 'invoices.csv', [['Invoice no.', 'no'], ['Purpose', 'type'], ['Status', 'status'], ['Company', 'party'], ['Date', 'issued_at'], ['Due', 'due_at'], ['Ticket no.', 'ticket_no'], ['Plate', 'plate'], ['Container', 'unit'], ['Time out', 'line_at'], ['Product', 'product'], ['Net (kg)', 'net'], ['Price per tonne', 'price'], ['Amount', 'amount'], ['Tax %', 'tax_rate'], ['Invoice tax', 'tax'], ['Invoice total', 'total'], ['Currency', 'currency']], rows);
+    const rows = store.all("SELECT i.no,CASE i.doc WHEN 'cn' THEN 'cn' WHEN 'con' THEN 'con' ELSE 'inv' END doc,(SELECT r.no FROM invoices r WHERE r.id=i.ref_id) ref_no,i.type,i.status,i.party,i.at issued_at,i.due due_at,i.currency,i.tax_rate,CASE i.doc WHEN 'cn' THEN -i.tax ELSE i.tax END tax,CASE i.doc WHEN 'cn' THEN -i.total ELSE i.total END total,l.ticket_no,l.plate,l.unit,l.at line_at,l.product,CASE i.doc WHEN 'cn' THEN -l.net ELSE l.net END net,l.price,CASE i.doc WHEN 'cn' THEN -l.amount ELSE l.amount END amount FROM invoices i JOIN invoice_lines l ON l.invoice_id=i.id WHERE i.at>=? AND i.at<? AND l.item NOT LIKE 'i%' ORDER BY i.id, l.rowid", dayStart(q.get('from')), dayStart(q.get('to'), 1));
+    sendCsv(q, res, 'invoices.csv', [['Invoice no.', 'no'], ['Document', 'doc'], ['For invoice', 'ref_no'], ['Purpose', 'type'], ['Status', 'status'], ['Company', 'party'], ['Date', 'issued_at'], ['Due', 'due_at'], ['Ticket no.', 'ticket_no'], ['Plate', 'plate'], ['Container', 'unit'], ['Time out', 'line_at'], ['Product', 'product'], ['Net (kg)', 'net'], ['Price per tonne', 'price'], ['Amount', 'amount'], ['Tax %', 'tax_rate'], ['Invoice tax', 'tax'], ['Invoice total', 'total'], ['Currency', 'currency']], rows);
   }
   function sendCsv(q, res, name, cols, rows) {
     const { L } = I18N.make(q.get('lang')), code = (k, v) => (CODES[k]?.[v] ? L(CODES[k][v]) : v);

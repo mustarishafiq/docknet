@@ -1,5 +1,5 @@
 'use strict';
-const test = require('node:test');
+const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -50,6 +50,8 @@ async function start(t) {
   return { x, api, s, issue, get, party, day };
 }
 
+// Setiap ujian ada server dan LHDN palsu sendiri, jadi boleh berjalan serentak.
+describe('MyInvois', { concurrency: true }, () => {
 test('MyInvois: butiran wajib, hantar, sah, PDF dengan QR, dan batal', { timeout: 60000 }, async (t) => {
   const { x, api, s, issue, get, party } = await start(t); const v = await issue(3);
   assert.equal((await api('mi-send', { id: v.id })).body.code, 'mi_off'); assert.equal(v.mi_status, '');
@@ -94,4 +96,56 @@ test('MyInvois: banyak muatan dikumpul dan jumlah cukai kekal tepat', () => {
   const v = { no: 'INV-1', since: 0, until: 0, party: 'Bina', lines, tax_rate: 6, tax, subtotal: sub, total: Math.round((sub + tax) * 100) / 100 }, c = { ...US, company: 'Kami', miTaxType: '01', miClass: '022' }, one = build(v, BUYER, c, Date.now()).Invoice[0];
   assert.equal(one.InvoiceLine.length, 2); assert.equal(Math.round(one.InvoiceLine.reduce((a, l) => a + l.TaxTotal[0].TaxAmount[0]._, 0) * 100) / 100, tax);
   const few = build({ ...v, lines: lines.slice(0, 180) }, BUYER, c, Date.now()); assert.ok(JSON.stringify(few).length < 300 * 1024); assert.deepEqual(gaps({ ...BUYER, tin: 'EI00000000020', country: 'SGP', state: '', postcode: '018956', phone: '+6561234567' }), []);
+});
+
+test('nota kredit: baki, had, invois semula, rujukan LHDN dan batal', { timeout: 60000 }, async (t) => {
+  const { x, api, s, issue, get, party, day } = await start(t); await api('config', { ...US, mi: 'test', miId: 'id', miSecret: 'rahsia', taxRate: 6, taxName: 'SST' });
+  const v = await issue(3); await api('name', { kind: 'party', id: party(), name: 'Bina Jaya', ...BUYER }); const owed = async () => (await api('invoices')).body.owed.n, one = v.lines[0].item;
+  assert.equal((await api('credit', { id: v.id, reason: 'x' })).status, 400); assert.equal((await api('credit', { id: v.id, reason: 'lebih had', amount: v.total })).body.code, 'too_much');
+  const a = (await api('credit', { id: v.id, reason: 'harga terlalu tinggi', amount: 100 })).body; assert.deepEqual([a.doc, a.subtotal, a.tax, a.total, a.type], ['cn', 100, 6, 106, 'dispatch']); assert.match(a.no, /^CN-\d{4}-0001$/);
+  assert.equal(await owed(), Math.round((v.total - 106) * 100) / 100); assert.equal(a.mi.need.ref, v.no); assert.equal((await api('mi-send', { id: a.id })).body.code, 'mi_ref');
+  const b = (await api('credit', { id: v.id, reason: 'barang dipulangkan', items: [one], again: true })).body; assert.equal(b.lines.length, 1); assert.equal((await api('credit', { id: v.id, reason: 'sekali lagi', items: [one] })).body.code, 'empty');
+  assert.deepEqual((await api(`unbilled?type=dispatch&party=Bina%20Jaya&from=${day}&to=${day}`)).body.map((r) => r.item), [one]);
+  assert.equal((await api('invoice', { id: v.id, act: 'void', reason: 'tidak boleh' })).body.code, 'has_credit'); assert.equal((await api('invoice', { id: a.id, act: 'paid' })).body.code, 'no_pay');
+  await api('mi-send', { id: v.id }); await until(async () => (await get(v.id)).mi_status === 'valid'); await api('mi-send', { id: a.id }); await until(async () => (await get(a.id)).mi_status === 'valid');
+  const inv = [...x.docs.values()].find((d) => d.no === a.no).inv.Invoice[0], uuid = (await get(v.id)).mi_uuid; assert.equal(inv.InvoiceTypeCode[0]._, '02'); assert.deepEqual(inv.BillingReference, [{ InvoiceDocumentReference: [{ ID: [{ _: v.no }], UUID: [{ _: uuid }] }] }]);
+  assert.equal(inv.InvoiceLine[0].InvoicedQuantity[0].unitCode, 'C62'); assert.equal(inv.LegalMonetaryTotal[0].PayableAmount[0]._, 106);
+  // Muatan yang sudah diinvois semula tidak boleh kembali ke invois asal
+  const again = await api('invoice', { type: 'dispatch', party: 'Bina Jaya', from: day, to: day }); assert.equal(again.body.lines[0].item, one); assert.equal((await api('invoice', { id: b.id, act: 'void', reason: 'silap kredit' })).body.code, 'invoiced');
+  await api('invoice', { id: again.body.id, act: 'void', reason: 'silap invois' }); assert.equal((await api('invoice', { id: b.id, act: 'void', reason: 'silap kredit' })).body.status, 'void'); assert.throws(() => s.assertUnbilled(+one.slice(1)), /already in invoice/);
+  assert.equal((await api('invoice', { id: a.id, act: 'void', reason: 'silap kredit' })).body.mi_status, 'cancelled'); assert.equal(await owed(), v.total);
+  const all = (await api('credit', { id: v.id, reason: 'batal semuanya', items: v.lines.map((l) => l.item) })).body; assert.equal(all.total, v.total); assert.equal(await owed(), 0); assert.equal((await api('invoices?status=issued')).body.total, 0); assert.equal((await api('credit', { id: v.id, reason: 'lagi sekali', amount: 1 })).body.code, 'credited');
+  const csv = (await api(`export-invoices?from=${day}&to=${day}&lang=en`)).raw.toString(); assert.match(csv, /Credit note/); assert.ok(csv.includes(`-${v.total}`)); assert.ok((await api('pdf-invoice?id=' + all.id)).raw.length > 1500);
+  assert.equal(s.publicInvoice(s.invoice(all.id)).for_invoice, v.no);
+});
+
+test('self-billed: hanya pembekal yang dipilih, pihak ditukar, dan gabungan bulanan', { timeout: 60000 }, async (t) => {
+  const { x, api, s, get, party, day } = await start(t); await api('config', { ...US, mi: 'test', miId: 'id', miSecret: 'rahsia', taxRate: 6, taxName: 'SST' });
+  for (const type of ['receive', 'dispatch']) await api('price', { type, product: 'Sawit', party: '', price: type === 'receive' ? 40 : 900, since: '2020-01-01' }); let n = 0;
+  const bring = (p, type = 'receive', product = 'Sawit', w = 20000) => s.weighOut(s.weighIn({ vehicle: 'lori', type, plate: 'KAA' + ++n, party: p, product, driver: '', do_no: '', remarks: '' }, W(type === 'receive' ? 12000 + w : 12000), O).id, OUT, W(type === 'receive' ? 12000 : 12000 + w), O);
+  const buy = async (p, type = 'receive') => { const r = await api('invoice', { type, party: p, from: day, to: day }); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; }, pid = (p) => s.get('SELECT id FROM parties WHERE name=?', p).id, KAD = { ...BUYER, tin: 'EI00000000010', id_type: 'NRIC', id_no: '800101-14-5678', selfb: true };
+  bring('Pak Mat'); const a = await buy('Pak Mat'); assert.equal(a.tax_rate, 6); assert.equal(a.mi.need.self, true); assert.equal((await api('mi-send', { id: a.id })).body.code, 'mi_self'); await api('invoice', { id: a.id, act: 'void', reason: 'buat semula' });
+  assert.equal((await api('name', { kind: 'party', id: pid('Pak Mat'), name: 'Pak Mat', ...KAD })).status, 200); const b = await buy('Pak Mat'); assert.deepEqual([b.tax, b.total, b.mi.need.self], [0, 800, false]);
+  await api('mi-send', { id: b.id }); await until(async () => (await get(b.id)).mi_status === 'valid'); const inv = [...x.docs.values()][0].inv.Invoice[0], sup = inv.AccountingSupplierParty[0].Party[0], cus = inv.AccountingCustomerParty[0].Party[0], id = (p, i) => p.PartyIdentification[i].ID[0];
+  assert.deepEqual([inv.InvoiceTypeCode[0]._, id(sup, 0)._, id(sup, 1), id(cus, 0)._, sup.IndustryClassificationCode[0]._], ['11', 'EI00000000010', { _: '800101145678', schemeID: 'NRIC' }, US.coTin, '00000']); assert.equal(cus.IndustryClassificationCode, undefined); assert.equal(inv.InvoiceLine[0].Item[0].CommodityClassification[0].ItemClassificationCode[0]._, '036');
+  const c = (await api('credit', { id: b.id, reason: 'berat silap sedikit', amount: 50 })).body; assert.match(c.no, /^SCN-/); await api('mi-send', { id: c.id }); await until(async () => (await get(c.id)).mi_status === 'valid'); assert.equal([...x.docs.values()][1].inv.Invoice[0].InvoiceTypeCode[0]._, '12');
+  // Gabungan: pembeli tanpa e-invois sendiri dan tiket tunai. Melebihi RM10,000 perlu e-invois sendiri.
+  bring('Kedai A', 'dispatch', 'Pasir'); bring('Kedai B', 'dispatch', 'Sawit'); bring('', 'dispatch', 'Pasir'); const k = await buy('Kedai A', 'dispatch'), big = await buy('Kedai B', 'dispatch'); const month = day.slice(0, 8) + '01', q = `combine?type=dispatch&from=${month}&to=${day}`, r = (await api(q)).body;
+  assert.equal(r.rows.length, 2); assert.deepEqual(r.big.map((y) => y.no), [big.no]); assert.equal(s.combinable({ type: 'dispatch', from: Date.parse(month), to: Date.now() + 1e3 }, { mi: 'test', taxRate: 6, miBig: true }).rows.length, 3); assert.equal((await api('combine', { type: 'dispatch', from: '2026-01-01', to: '2026-02-05' })).status, 400);
+  const m = await api('combine', { type: 'dispatch', from: month, to: day }), v = m.body; assert.equal(m.status, 200, JSON.stringify(v)); assert.equal(v.total, Math.round(r.rows.reduce((p, y) => p + y.total, 0) * 100) / 100); await until(async () => (await get(v.id)).mi_status === 'valid');
+  const g = [...x.docs.values()][2].inv.Invoice[0], buyer = g.AccountingCustomerParty[0].Party[0]; assert.deepEqual([g.InvoiceTypeCode[0]._, buyer.PartyLegalEntity[0].RegistrationName[0]._, id(buyer, 0)._, id(buyer, 1)._, buyer.PostalAddress[0].CountrySubentityCode[0]._, buyer.Contact[0].Telephone[0]._], ['01', 'General Public', 'EI00000000010', 'NA', '17', 'NA']);
+  assert.ok(g.InvoiceLine.every((l) => l.Item[0].CommodityClassification[0].ItemClassificationCode[0]._ === '004')); assert.ok(g.InvoiceLine.some((l) => l.Item[0].Description[0]._ === k.no)); assert.equal(Math.round(g.InvoiceLine.reduce((p, l) => p + l.TaxTotal[0].TaxAmount[0]._, 0) * 100) / 100, v.tax);
+  const kk = await get(k.id); assert.equal(kk.combo.no, v.no); assert.equal((await api('mi-send', { id: k.id })).body.code, 'in_combo'); assert.equal((await api('invoice', { id: k.id, act: 'void', reason: 'tidak boleh' })).body.code, 'in_combo'); assert.equal((await api(q)).body.rows.length, 0);
+  const cn = (await api('credit', { id: k.id, reason: 'harga salah', amount: 10 })).body; await api('mi-send', { id: cn.id }); await until(async () => (await get(cn.id)).mi_status === 'valid'); const o = [...x.docs.values()][3].inv.Invoice[0]; assert.equal(o.BillingReference[0].InvoiceDocumentReference[0].ID[0]._, v.no); assert.equal(id(o.AccountingCustomerParty[0].Party[0], 0)._, 'EI00000000010');
+  assert.equal((await api('invoices')).body.owed.n, Math.round((k.total + big.total - cn.total) * 100) / 100); assert.ok((await api('pdf-invoice?id=' + v.id)).raw.length > 1500);
+  await api('invoice', { id: cn.id, act: 'void', reason: 'silap kredit' }); assert.equal((await api('invoice', { id: v.id, act: 'void', reason: 'silap gabung' })).body.status, 'void'); assert.equal((await api(q)).body.rows.length, 2);
+  bring('Pak Mat'); await buy('Pak Mat'); assert.equal((await api(q.replace('dispatch', 'receive'))).body.rows.length, 1); const z = (await api('combine', { type: 'receive', from: month, to: day })).body; assert.match(z.no, /^SCON-/); await until(async () => (await get(z.id)).mi_status === 'valid');
+  const sb = [...x.docs.values()].at(-1).inv.Invoice[0]; assert.deepEqual([sb.InvoiceTypeCode[0]._, id(sb.AccountingSupplierParty[0].Party[0], 0)._, id(sb.AccountingCustomerParty[0].Party[0], 0)._], ['11', 'EI00000000010', US.coTin]);
+});
+
+test('invois gabungan yang besar: nombor resit dikumpul dan cukai dipisah ikut kadar', () => {
+  const lines = Array.from({ length: 700 }, (_, i) => ({ item: 'i' + i, ticket_no: `INV-2026-${String(i).padStart(4, '0')}`, product: '', net: 1, price: 10, amount: 10, tax: i % 2 ? 0.6 : 0, rate: i % 2 ? 6 : 0 })), v = { no: 'CON-1', doc: 'con', type: 'dispatch', since: 0, until: 0, party: 'General Public', lines, tax_rate: 6, tax: 210, subtotal: 7000, total: 7210 };
+  const d = build(v, {}, { ...US, company: 'Kami', miTaxType: '01', miClass: '022' }, Date.now()).Invoice[0], sums = d.TaxTotal[0].TaxSubtotal.map((q) => [q.TaxCategory[0].ID[0]._, q.TaxableAmount[0]._, q.TaxAmount[0]._]);
+  assert.ok(d.InvoiceLine.length < 60 && d.InvoiceLine.every((l) => l.Item[0].Description[0]._.length <= 300)); assert.deepEqual(sums, [['06', 3500, 0], ['01', 3500, 210]]); assert.equal(d.InvoiceLine.map((l) => l.Item[0].Description[0]._).join(', ').split(', ').length, 700);
+});
 });

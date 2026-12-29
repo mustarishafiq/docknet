@@ -26,7 +26,7 @@ module.exports = (AppError) => ({
       CREATE INDEX IF NOT EXISTS tickets_plate ON tickets(plate);
       CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
       CREATE INDEX IF NOT EXISTS audit_ticket ON audit(ticket_id);`);
-    this.initOps(); this.initOffice(); this.initSites();
+    this.initOps(); this.initOffice(); this.initNotes(); this.initSites();
     if (this.kv('lists')) return;
     this.tx(() => { // kali pertama: isi daripada tiket lama. Tiket itu sendiri tidak diubah.
       this.run(`INSERT OR IGNORE INTO lorries (plate,vehicle,party,auto) SELECT plate,vehicle,party,1 FROM tickets WHERE id IN (SELECT MAX(id) FROM tickets WHERE status<>'void' GROUP BY plate)`);

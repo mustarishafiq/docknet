@@ -26,7 +26,7 @@ test('setiap mesej server ada terjemahan', () => {
     const x = m[2].replace(/\$\{b\.empty_w[^}]*\}/, '').replace(/\$\{[^{}]*\}/g, 'X1');
     if (/\s/.test(x) && !/^(SELECT|INSERT|AND |COM1|Your Company|X1 Check|RM'|Order X1 is for a X1|X1: X1)/.test(x) && TR(x) === x) miss.push(x);
   }
-  const more = ['server', 'routes', 'ops', 'office', 'web', 'cloud', 'scale', 'send', 'plate', 'sites', 'hub', 'photos', 'myinvois'].map((f) => read(`src/${f}.js`)).join('\n');
+  const more = ['server', 'routes', 'ops', 'office', 'web', 'cloud', 'scale', 'send', 'plate', 'sites', 'hub', 'photos', 'myinvois', 'notes'].map((f) => read(`src/${f}.js`)).join('\n');
   for (const m of more.matchAll(/(?:AppError\(\d+, [^,]+, |new Error\(|\['(?:heavy|order|full)', |need\([^\n]*?, |(?:numberIn|optional|oneOf|id)\([^\n]*?, )(?:'([A-Z][^'\n]+)'|"([A-Z][^"\n]+)"|`([A-Z$][^`\n]+)`)[,)\]]/g)) {
     const x = (m[1] || m[2] || m[3]).replace(/\$\{o\.type[^}]*\}/, 'delivery').replace('${text} ', '').replace(/\$\{[^{}]*\}/g, 'X1');
     if (TR(x) === x && !['Offset', 'Status', 'Port', 'Baud rate', 'Data bits', 'Parity', 'Stop bits', 'Weighbridge', 'Pemandu', 'Kontena', 'MyInvois', 'X1: X1'].includes(x)) miss.push(x);

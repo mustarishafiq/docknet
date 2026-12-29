@@ -15,7 +15,7 @@ Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian me
 - Kamera yang menyimpan gambar setiap timbangan dan mengisi plat
 - Lampu isyarat dan palang, melalui relay rangkaian
 - Harga, invois dan penyata pembekal, sebagai PDF, melalui emel atau WhatsApp
-- Invois jualan dihantar terus ke MyInvois LHDN sebagai e-invois, dengan kod QR pada PDF
+- E-invois dihantar terus ke MyInvois LHDN: jualan, nota kredit, belian self-billed dan satu invois gabungan setiap bulan, dengan kod QR pada PDF
 - Beberapa weighbridge dan cawangan dalam satu sistem, dan halaman ibu pejabat untuk tapak yang berjauhan
 - [API dan webhook](docs/API.md) untuk sistem lain, dan backup rekod serta gambar yang disulitkan di luar PC
 - Senarai lori dengan berat kosong biasa, dan amaran apabila beratnya lari jauh
@@ -125,7 +125,7 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 ## Harga, invois dan penghantaran
 
 - Tetapkan harga satu tan bagi setiap produk, bagi satu syarikat, atau pada pesanan. **Invois > Belum diinvois** mengumpulkan tiket yang belum masuk invois.
-- Invois yang sudah dikeluarkan kekal dengan harga dan cukainya. Jika salah, batalkan dan keluarkan yang baharu. Tiket dalam invois tidak boleh dibatalkan selagi invois itu belum dibatalkan.
+- Invois yang sudah dikeluarkan kekal dengan harga dan cukainya. Jika salah, batalkan, atau keluarkan nota kredit untuk sebahagian muatan atau sejumlah wang. Tiket dalam invois tidak boleh dibatalkan selagi invois itu belum dibatalkan.
 - Belian menjadi penyata pembekal untuk bayaran.
 - Emel perlukan server emel sendiri (SMTP) di **Tetapan > Penghantaran**. DockNet boleh mengemel slip apabila lori keluar dan laporan setiap hari. WhatsApp dibuka dengan butiran siap ditulis untuk dihantar.
 
@@ -134,13 +134,16 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 1. Di portal MyInvois, daftar sistem ERP anda untuk dapatkan Client ID dan Client Secret. Portal ujian (preprod) menggunakan yang berasingan.
 2. Buka **Tetapan > MyInvois**, pilih **Uji**, isi kedua-duanya dan lengkapkan butiran cukai syarikat anda. Tekan **Uji sambungan**.
 3. Isi butiran cukai setiap pelanggan di **Senarai > Syarikat**, atau terus daripada invois. TIN boleh disemak dengan LHDN.
-4. Buka invois jualan dan tekan **Hantar ke MyInvois**, atau hidupkan penghantaran sebaik invois dikeluarkan.
+4. Buka invois dan tekan **Hantar ke MyInvois**, atau hidupkan penghantaran sebaik invois dikeluarkan.
 5. Apabila invois ujian diterima, tukar ke **Sebenar** dengan Client ID dan Client Secret sebenar.
 
 - Apabila LHDN menerima invois, PDF mendapat kod QR dan ID e-invois. Jika tidak, DockNet tunjukkan sebabnya supaya boleh dibetulkan dan dihantar semula.
 - Jika internet terputus semasa menghantar, DockNet semak dahulu sama ada LHDN sudah menerima invois itu sebelum menghantar semula.
-- Membatalkan invois yang sah turut membatalkannya di LHDN, dan ini hanya boleh dalam tempoh 72 jam. Selepas itu, keluarkan nota kredit di portal MyInvois, kemudian batalkan di DockNet.
-- Hanya invois jualan dalam RM dihantar. Invois bil sendiri untuk belian, nota kredit dan invois gabungan bulanan tidak dibuat di sini.
+- Membatalkan invois yang sah turut membatalkannya di LHDN, dan ini hanya boleh dalam tempoh 72 jam. Selepas itu, DockNet menawarkan nota kredit.
+- **Nota kredit:** buka invois dan tekan **Nota kredit**. Invois mesti sah di LHDN sebelum nota kreditnya dihantar. Muatan yang dikredit boleh diinvois semula jika anda pilih.
+- **Self-billed:** biasanya pembekal mengeluarkan e-invois sendiri. Untuk pembekal yang tidak berniaga, atau dari luar negara, hidupkan self-billed dalam butiran cukai syarikat itu, kemudian hantar penyata pembekal.
+- **Gabungan:** untuk pembeli yang tidak meminta e-invois, **Invois > Gabungan** memasukkan invois dan tiket tunai bulan itu ke dalam satu e-invois. LHDN mahukannya dalam 7 hari selepas bulan tamat. Jualan melebihi RM10,000 perlu e-invois sendiri, kecuali perniagaan anda masih dalam tempoh kelonggaran LHDN (**Tetapan > MyInvois**).
+- Semua ini mengikut [Garis Panduan Khusus e-Invois](https://www.hasil.gov.my/wp-content/uploads/irbm-e-invoice-specific-guideline.pdf) LHDN versi 4.7. Hanya dokumen dalam RM dihantar. Nota debit dan nota bayaran balik tidak dibuat di sini.
 - DockNet menggunakan e-invois versi 1.0 yang tidak perlukan sijil digital. LHDN merancang untuk menamatkan versi itu pada tarikh yang belum diumumkan.
 - Sahkan jenis cukai, kod MSIC dan kod klasifikasi dengan akauntan anda.
 

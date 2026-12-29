@@ -15,7 +15,7 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 - Cameras that keep a picture of every weighing and fill in the plate
 - Traffic lights and a barrier, through a network relay
 - Prices, invoices and supplier statements, as PDF, by email or WhatsApp
-- Sales invoices sent straight to LHDN MyInvois as e-invoices, with the QR code on the PDF
+- E-invoices sent straight to LHDN MyInvois: sales, credit notes, self-billed purchases and one combined invoice a month, with the QR code on the PDF
 - Several weighbridges and branches in one system, and a head office page for sites that are far apart
 - An [API and webhook](docs/API.md) for other systems, and an encrypted backup of records and pictures outside the PC
 - A list of lorries with their usual empty weight, and a warning when one is far off
@@ -35,6 +35,8 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 | ![Drivers with their latest weight and who is due](docs/images/drivers.webp) | ![Tonnes received and dispatched each day](docs/images/summary.webp) |
 | **Sites** | **MyInvois** |
 | ![Head office page with the live weight and tonnes of every site](docs/images/sites.webp) | ![A sales invoice accepted by LHDN](docs/images/myinvois.webp) |
+| **Credit note** | **Combined invoice for the month** |
+| ![A credit note for one load of an invoice](docs/images/credit.webp) | ![Sales of the month that go to LHDN as one e-invoice](docs/images/combined.webp) |
 | **Lists** | **Activity** |
 | ![Lorries with their usual empty weight, one of them unusual](docs/images/lists.webp) | ![Who weighed and corrected each ticket](docs/images/activity.webp) |
 
@@ -148,7 +150,7 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 ## Prices, invoices and sending
 
 - Set a price per tonne for each product, for one company, or on the order. **Invoices > To invoice** gathers the tickets that are not on an invoice yet.
-- An issued invoice keeps its prices and tax. If something is wrong, void it and issue a new one. A ticket on an invoice can't be voided until that invoice is voided.
+- An issued invoice keeps its prices and tax. If something is wrong, void it, or issue a credit note for some of its loads or for an amount. A ticket on an invoice can't be voided until that invoice is voided.
 - Purchases become a supplier statement for payment.
 - Email needs your own mail server (SMTP) in **Settings > Sending**. DockNet can email the slip when a lorry leaves and a report every day. WhatsApp opens with the details written out, ready to send.
 
@@ -157,13 +159,16 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 1. In the MyInvois portal, register your ERP system to get a Client ID and Client Secret. The test portal (preprod) has separate ones.
 2. Open **Settings > MyInvois**, choose **Test**, enter both, and fill in your company's tax details. Press **Test the connection**.
 3. Fill in the tax details of each customer in **Lists > Companies**, or from the invoice itself. The TIN can be checked with LHDN.
-4. Open a sales invoice and press **Send to MyInvois**, or switch on sending as soon as an invoice is issued.
+4. Open an invoice and press **Send to MyInvois**, or switch on sending as soon as an invoice is issued.
 5. When the test invoices are accepted, change to **Real** with the real Client ID and Secret.
 
 - When LHDN accepts the invoice, its PDF gets the QR code and e-invoice ID. If not, DockNet shows the reason so you can fix it and send again.
 - If the internet drops while sending, DockNet checks whether LHDN already has the invoice before it sends again.
-- Voiding a valid invoice also cancels it at LHDN, which is only possible within 72 hours. After that, issue a credit note in the MyInvois portal, then void it in DockNet.
-- Only sales invoices in RM are sent. Self-billed invoices for purchases, credit notes and monthly consolidated invoices are not made here.
+- Voiding a valid invoice also cancels it at LHDN, which is only possible within 72 hours. After that, DockNet offers a credit note instead.
+- **Credit note:** open the invoice and press **Credit note**. The invoice must be valid at LHDN before its credit note is sent. Credited loads can be invoiced again if you choose.
+- **Self-billed:** suppliers normally issue their own e-invoice. For a supplier who is not in business, or is overseas, switch on self-billed in the company's tax details, then send the supplier statement.
+- **Combined (consolidated):** for buyers who did not ask for an e-invoice, **Invoices > Combined** puts the month's invoices and cash tickets into one e-invoice. LHDN wants it within 7 days after the month ends. A sale above RM10,000 needs its own e-invoice, unless your business is still in LHDN's relaxation period (**Settings > MyInvois**).
+- These follow LHDN's [e-Invoice Specific Guideline](https://www.hasil.gov.my/wp-content/uploads/irbm-e-invoice-specific-guideline.pdf), version 4.7. Only documents in RM are sent. Debit and refund notes are not made here.
 - DockNet uses e-invoice version 1.0, which needs no digital certificate. LHDN plans to retire that version at a date it has not announced.
 - Check the tax type, MSIC and classification code with your accountant.
 

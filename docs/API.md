@@ -23,7 +23,7 @@ Other devices can connect only when DockNet is started with `HOST=0.0.0.0`. Traf
 |---|---|
 | `GET /api/v1/tickets` | Tickets. Filters: `status` (`completed`, `on_site`, `voided`), `from` and `to` (weigh in date, `YYYY-MM-DD`) |
 | `GET /api/v1/tickets/{id}` | One ticket |
-| `GET /api/v1/invoices` | Invoices and supplier statements, with their lines |
+| `GET /api/v1/invoices` | Invoices and supplier statements, with their lines. Filter: `document` (`credit_note` or `combined` for those instead) |
 | `GET /api/v1/invoices/{id}` | One invoice |
 | `GET /api/v1/orders` | Orders with the quantity delivered and the balance. Filter: `status` (`open`, `closed`) |
 | `GET /api/v1/weighbridges` | Each weighbridge with its live weight and status |
@@ -63,6 +63,8 @@ A ticket:
 
 A trailer ticket has `purpose: null` and a `units` list with the weight of each container and chassis. Ignore tickets with `simulated: true`: they come from the simulator.
 
+Each has `document`: `invoice`, `credit_note` or `combined`. An invoice has `credited`, the total of its credit notes. A credit note has `for_invoice` (the invoice number) and `reason`, and its amounts are positive. A combined invoice repeats sales that are already in `invoices`, so do not add the two together.
+
 An invoice has `myinvois`: `null` when it was never sent, or `status` (`queued`, `sent`, `valid`, `invalid`, `cancelled`), `test`, `id` (the LHDN e-invoice ID) and `link`.
 
 The API covers one DockNet only. A head office does not return the records of its sites here.
@@ -96,7 +98,9 @@ Enter an address in **Settings > Connections** and DockNet sends a `POST` to it 
 | `ticket.completed` | A lorry has weighed out |
 | `ticket.corrected` | The details of a completed ticket were corrected |
 | `ticket.voided` | A ticket was voided |
-| `invoice.issued` | An invoice was issued |
+| `invoice.issued`, `invoice.paid`, `invoice.unpaid`, `invoice.void` | An invoice was issued, marked paid or unpaid, or voided |
+| `credit_note.issued`, `credit_note.void` | A credit note was issued or voided |
+| `combined_invoice.issued`, `combined_invoice.void` | A combined invoice was issued or voided |
 
 ```json
 { "event": "ticket.completed", "at": "2026-12-29T11:56:54.012Z", "data": { "id": 182, "ticket_no": "WB20261229-0006" } }

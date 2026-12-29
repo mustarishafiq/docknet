@@ -518,7 +518,7 @@ function resultRows(v) {
   }
   return `<dl class="res num">${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`;
 }
-const CONFIRM = { direction: L('Check the weight out'), check: L("Weights don't agree"), incomplete: L('Weighing is incomplete'), tare: L('Check the empty weight'), merge: L('Merge names'), jump: L("Check the driver's weight"), heavy: L('Over the load limit'), order: L('Check the order'), full: L('This slot is full') };
+const CONFIRM = { direction: L('Check the weight out'), check: L("Weights don't agree"), incomplete: L('Weighing is incomplete'), tare: L('Check the empty weight'), merge: L('Merge names'), jump: L("Check the driver's weight"), heavy: L('Over the load limit'), order: L('Check the order'), full: L('This slot is full'), mi_late: L('Too late to cancel') };
 function askAgain(e, text, yes, no = closeModal) {
   const m = modal(CONFIRM[e.code], `<p class="note wait">${esc(e.message)}</p><p>${text}</p><div class="acts"><button class="btn" id="no2">${svg('back')}${L('Go back')}</button><button class="btn pri" id="yes">${svg('check')}${L('Continue')}</button></div>`);
   $('#no2', m).onclick = no;

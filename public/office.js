@@ -1,10 +1,14 @@
 'use strict';
 // Skrin pejabat: harga, invois dan menghantar dokumen.
-let itab = 'list', istat = '', iq = '', ity = 'dispatch', irange = 'this', ifrom, ito;
+let itab = 'list', istat = '', iq = '', ity = 'dispatch', irange = 'this', ifrom, ito, cty = 'dispatch', cmon = 'last';
 const cash = (n) => `${mods.cur || 'RM'} ${Number(n || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const sideOf = (t) => (t === 'dispatch' ? L('Sale') : L('Purchase'));
 const late = (v) => v.status === 'issued' && v.due && v.due < new Date().setHours(0, 0, 0, 0);
-const itag = (v) => (v.status === 'void' ? `<span class="tag">${L('Voided')}</span>` : v.status === 'paid' ? `<span class="tag ok">${L('Paid')}</span>` : late(v) ? `<span class="tag err">${L('Overdue')}</span>` : `<span class="tag wait">${L('Unpaid')}</span>`);
+const pname = (s) => (s === 'General Public' ? L('General public') : s);
+const isDone = (v) => v.credited > 0 && v.credited >= v.total;
+const DOC = { cn: [L('Credit note'), 'undo'], con: [L('Combined invoice'), 'merge'] };
+const docName = (v) => (DOC[v.doc] ? DOC[v.doc][0] : v.type === 'dispatch' ? L('Invoice') : L('Supplier statement'));
+const itag = (v) => (v.status === 'void' ? `<span class="tag">${L('Voided')}</span>` : v.doc ? `<span class="tag info">${v.doc === 'cn' ? L('Credit note') : L('Combined')}</span>` : isDone(v) ? `<span class="tag">${L('Credited')}</span>` : v.status === 'paid' ? `<span class="tag ok">${L('Paid')}</span>` : late(v) ? `<span class="tag err">${L('Overdue')}</span>` : `<span class="tag wait">${L('Unpaid')}</span>`);
 // MyInvois: keadaan e-invois, dan butiran cukai syarikat pembeli.
 const MI = { queued: ['wait', L('Waiting to send')], sent: ['wait', L('LHDN is checking')], valid: ['ok', L('Valid at LHDN')], invalid: ['err', L('Not accepted')], cancelled: ['', L('Cancelled at LHDN')] };
 const miText = (e) => { let a = []; try { a = JSON.parse(e || '[]'); } catch { a = [e]; } return (lang === 'ms' && a[1]) || TR(a[0] || ''); };
@@ -16,7 +20,7 @@ const IDS = () => [['BRN', 'SSM'], ['NRIC', 'MyKad'], ['PASSPORT', 'Passport'], 
 function taxFields(x) {
   if (!mods.invoices) return '';
   const t = (k, l, a = '', h = '') => `<label>${l}<input name="${k}" autocomplete="off" value="${esc(x[k] || '')}" ${a}>${h && `<small>${h}</small>`}</label>`;
-  return `<details class="tax" ${mods.mi !== 'off' && (x.needTax || !x.id) ? 'open' : ''}><summary>${L('Tax details for e-invoices')}</summary><div class="body"><div class="grid tight">${t('tin', 'TIN', 'maxlength="20" placeholder="C2584563200"')}${t('sst', L('SST number'), 'maxlength="35"', L('Leave blank if none'))}</div><div class="grid tight"><label>${L('ID type')}<select name="id_type">${IDS().map(([k, v]) => `<option value="${k}" ${k === x.id_type ? 'selected' : ''}>${v}</option>`).join('')}</select></label>${t('id_no', L('ID number'), 'maxlength="24" placeholder="202001234567"')}</div><div class="grid tight">${t('postcode', L('Postcode'), 'maxlength="10" inputmode="numeric"')}${t('city', L('City'), 'maxlength="50"')}</div><div class="grid tight"><label>${L('State')}<select name="state">${stateOpts(x.state)}</select></label>${t('country', L('Country code'), 'maxlength="3" placeholder="MYS"')}</div>${mods.mi !== 'off' ? `<button type="button" class="btn" id="tincheck">${svg('check')}${L('Check the TIN with LHDN')}</button><p class="note" id="tinres" hidden></p>` : ''}</div></details>`;
+  return `<details class="tax" ${mods.mi !== 'off' && (x.needTax || !x.id) ? 'open' : ''}><summary>${L('Tax details for e-invoices')}</summary><div class="body"><div class="grid tight">${t('tin', 'TIN', 'maxlength="20" placeholder="C2584563200"')}${t('sst', L('SST number'), 'maxlength="35"', L('Leave blank if none'))}</div><div class="grid tight"><label>${L('ID type')}<select name="id_type">${IDS().map(([k, v]) => `<option value="${k}" ${k === x.id_type ? 'selected' : ''}>${v}</option>`).join('')}</select></label>${t('id_no', L('ID number'), 'maxlength="24" placeholder="202001234567"')}</div><div class="grid tight">${t('postcode', L('Postcode'), 'maxlength="10" inputmode="numeric"')}${t('city', L('City'), 'maxlength="50"')}</div><div class="grid tight"><label>${L('State')}<select name="state">${stateOpts(x.state)}</select></label>${t('country', L('Country code'), 'maxlength="3" placeholder="MYS"')}</div>${flip(0, 'selfb', L('We issue self-billed e-invoices for this supplier'), x.selfb)}<p class="soft small">${L('For a supplier who is not in business, or is overseas. Without a TIN, use EI00000000010 for a person with a MyKad, or EI00000000030 for an overseas supplier.')}</p>${mods.mi !== 'off' ? `<button type="button" class="btn" id="tincheck">${svg('check')}${L('Check the TIN with LHDN')}</button><p class="note" id="tinres" hidden></p>` : ''}</div></details>`;
 }
 function wireTax(m) {
   const b = $('#tincheck', m); if (!b) return;
@@ -25,10 +29,11 @@ function wireTax(m) {
 const ymd = (d) => d.toLocaleDateString('sv-SE');
 function monthRange(n) { const d = new Date(); return [ymd(new Date(d.getFullYear(), d.getMonth() + n, 1)), ymd(n ? new Date(d.getFullYear(), d.getMonth() + n + 1, 0) : d)]; }
 async function invoicesPage() {
+  if (itab === 'con' && mods.mi === 'off') itab = 'list';
   await needLists();
-  $('main').innerHTML = `<h1>${L('Invoices')}</h1>${tabs('it', [['list', L('Invoices')], ['new', L('To invoice')], ['price', L('Prices')]], itab)}<div id="pane" class="body"></div>`;
+  $('main').innerHTML = `<h1>${L('Invoices')}</h1>${tabs('it', [['list', L('Invoices')], ['new', L('To invoice')], ...(mods.mi !== 'off' ? [['con', L('Combined')]] : []), ['price', L('Prices')]], itab)}<div id="pane" class="body"></div>`;
   $$('[data-it]').forEach((b) => { b.onclick = () => { itab = b.dataset.it; go('invoices'); }; });
-  await ({ list: invoiceList, new: toInvoice, price: priceList })[itab]();
+  await ({ list: invoiceList, new: toInvoice, con: combinePage, price: priceList })[itab]();
 }
 async function invoiceList() {
   let offset = 0, seq = 0, timer;
@@ -37,14 +42,14 @@ async function invoiceList() {
     const r = await api(`invoices?status=${istat}&q=${encodeURIComponent(iq)}&offset=${offset}`); if (my !== seq || page !== 'invoices' || itab !== 'list') return;
     if (!$('#irows')) {
       $('#pane').innerHTML = `<div class="tiles t2x"><div class="tile t1"><span>${L('Customers owe you')}</span><b class="num">${cash(r.owed.n)}</b><span class="small ${r.owed.late ? 'red' : 'soft'}">${r.owed.late ? L('{0} overdue', cash(r.owed.late)) : L('Nothing overdue')}</span></div><div class="tile t2"><span>${L('You owe suppliers')}</span><b class="num">${cash(r.owing.n)}</b><span class="small ${r.owing.late ? 'red' : 'soft'}">${r.owing.late ? L('{0} overdue', cash(r.owing.late)) : L('Nothing overdue')}</span></div></div>
-        <section class="card body"><div class="fbar"><input type="search" id="iq" class="sq" placeholder="${L('Invoice number or company')}" aria-label="${L('Search invoices')}" value="${esc(iq)}">${pick('is', [['', L('All')], ['issued', L('Unpaid')], ['late', L('Overdue')], ['paid', L('Paid')], ['void', L('Voided')], ...(mods.mi !== 'off' ? [['mi_bad', L('Not accepted by MyInvois')]] : [])], istat, 'Status')}</div><div class="trucks list" id="irows"></div><div class="acts"><button class="btn" id="imore" hidden>${svg('plus')}${L('Show more')}</button></div></section>
+        <section class="card body"><div class="fbar"><input type="search" id="iq" class="sq" placeholder="${L('Invoice number or company')}" aria-label="${L('Search invoices')}" value="${esc(iq)}">${pick('is', [['', L('All')], ['issued', L('Unpaid')], ['late', L('Overdue')], ['paid', L('Paid')], ['void', L('Voided')], ['cn', L('Credit notes')], ...(mods.mi !== 'off' ? [['con', L('Combined')]] : []), ...(mods.mi !== 'off' ? [['mi_bad', L('Not accepted by MyInvois')]] : [])], istat, 'Status')}</div><div class="trucks list" id="irows"></div><div class="acts"><button class="btn" id="imore" hidden>${svg('plus')}${L('Show more')}</button></div></section>
         <a class="btn" style="justify-self:start" download href="/api/export-invoices?from=${isoDay(-365)}&to=${today()}&lang=${lang}">${svg('download')}${L('Download CSV (last 12 months)')}</a>`;
       onPick('is', (v) => { istat = v; load().catch((e) => toast(e.message, true)); });
       $('#iq').oninput = (e) => { iq = e.target.value; clearTimeout(timer); timer = setTimeout(() => load().catch((x) => toast(x.message, true)), 250); };
       $('#irows').onclick = guard(async (e) => { const b = e.target.closest('[data-i]'); if (b) invoiceModal(await api('invoice?id=' + b.dataset.i)); });
       $('#imore').onclick = guard(() => load(true)); $('#irows').addEventListener('fresh', () => load().catch(() => {}));
     }
-    const row = (v) => `<button type="button" class="row inv" data-i="${v.id}"><i class="dot ${v.type === 'dispatch' ? '' : 'g-fix'}">${svg('invoices')}${miDot(v)}</i><span class="mid"><b class="cut">${esc(v.party)}</b><small class="cut">${esc(v.no)}, ${dm(v.at)}</small></span><span class="r"><b class="num">${cash(v.total)}</b><span class="two2">${miDot(v)}${itag(v)}</span></span></button>`;
+    const row = (v) => `<button type="button" class="row inv" data-i="${v.id}"><i class="dot ${v.type === 'dispatch' ? '' : 'g-fix'}">${svg(DOC[v.doc]?.[1] || 'invoices')}${miDot(mi(v))}</i><span class="mid"><b class="cut">${esc(pname(v.party))}</b><small class="cut">${esc(v.no)}, ${dm(v.at)}</small></span><span class="r"><b class="num">${v.doc === 'cn' ? '−' : ''}${cash(v.status === 'issued' && !isDone(v) ? v.total - (v.credited || 0) : v.total)}</b><span class="two2">${miDot(mi(v))}${itag(v)}</span></span></button>`, mi = (v) => ({ mi_status: v.combo_mi || v.mi_status });
     shown = more ? [...shown, ...r.rows] : r.rows;
     sync($('#irows'), shown, (v) => v.id, row, `<div class="empty full nil"><i class="dot">${svg('invoices')}</i><p>${iq || istat ? L('Nothing matches this search.') : L('No invoices yet. Open To invoice to make the first one.')}</p></div>`);
     offset += r.rows.length; $('#imore').hidden = offset >= r.total;
@@ -64,13 +69,13 @@ async function toInvoice() {
 }
 async function makeInvoice(party) {
   const q = { type: ity, party, from: ifrom, to: ito }, rows = await api('unbilled?' + new URLSearchParams(q)), skip = new Set(), { config: c } = await api('config');
-  const none = [...new Set(rows.filter((r) => r.price == null).map((r) => r.product || L('Not specified')))], due = new Date(); due.setDate(due.getDate() + c.dueDays);
+  const none = [...new Set(rows.filter((r) => r.price == null).map((r) => r.product || L('Not specified')))], due = new Date(), who = lists?.party?.find((p) => p.name.toLowerCase() === party.toLowerCase()), rate = ity === 'receive' && who?.selfb && !who.sst ? 0 : c.taxRate; due.setDate(due.getDate() + c.dueDays);
   const m = modal(party, `<p class="soft">${L('{0} to {1}. Tap a load to leave it out.', dm(dayOf(ifrom)), dm(dayOf(ito)))}</p>${none.length ? `<div class="note wait hint"><span>${L('No price yet for {0}.', `<b>${esc(none.join(', '))}</b>`)}</span><button type="button" class="btn sm" id="toprice">${svg('coin')}${L('Set prices')}</button></div>` : ''}
     <div class="trucks picks">${rows.map((r, i) => `<button type="button" class="row" data-i="${i}" aria-pressed="true"><i class="tick">${svg('check')}</i><span class="mid"><b class="cut">${esc([r.plate, r.unit].filter(Boolean).join(', '))}</b><small class="cut">${esc(r.product || L('Not specified'))}, ${dm(r.at)}</small></span><span class="r"><b class="num">${r.amount == null ? '–' : cash(r.amount)}</b><small class="num"><span>${kg(r.net)} kg</span>${r.price == null ? '' : ` <span>× ${cash(r.price)}</span>`}</small></span></button>`).join('')}</div>
     <form id="if"><div class="grid tight"><label>${L('Pay by')}<input type="date" name="due" value="${ymd(due)}"></label><label>${L('Notes')}<input name="notes" maxlength="400"></label></div><dl class="res num" id="sum"></dl><button class="btn pri save">${svg('invoices')}<span></span></button></form>`);
   const draw = () => {
-    const on = rows.filter((r) => !skip.has(r.item)), sub = on.reduce((a, r) => a + (r.amount || 0), 0), tax = Math.round(sub * c.taxRate) / 100;
-    $('#sum', m).innerHTML = `<dt>${N(on.length, '1 load', '{0} loads')}, ${tonnes(on.reduce((a, r) => a + r.net, 0))}</dt><dd>${cash(sub)}</dd>${c.taxRate ? `<dt>${esc(c.taxName || L('Tax'))} ${c.taxRate}%</dt><dd>${cash(tax)}</dd>` : ''}<dt><b>${L('Total')}</b></dt><dd><b>${cash(sub + tax)}</b></dd>`;
+    const on = rows.filter((r) => !skip.has(r.item)), sub = on.reduce((a, r) => a + (r.amount || 0), 0), tax = Math.round(sub * rate) / 100;
+    $('#sum', m).innerHTML = `<dt>${N(on.length, '1 load', '{0} loads')}, ${tonnes(on.reduce((a, r) => a + r.net, 0))}</dt><dd>${cash(sub)}</dd>${rate ? `<dt>${esc(c.taxName || L('Tax'))} ${rate}%</dt><dd>${cash(tax)}</dd>` : ''}<dt><b>${L('Total')}</b></dt><dd><b>${cash(sub + tax)}</b></dd>`;
     $('#if .save', m).disabled = !on.length || on.some((r) => r.price == null); $('#if .save span', m).textContent = ity === 'dispatch' ? L('Issue invoice') : L('Issue supplier statement');
   };
   draw();
@@ -78,25 +83,78 @@ async function makeInvoice(party) {
   if ($('#toprice', m)) $('#toprice', m).onclick = () => { closeModal(); itab = 'price'; go('invoices').then(() => priceModal(null, { product: none[0], type: ity })); };
   $('#if', m).onsubmit = guard(async (e) => { const v = await api('invoice', { ...q, ...values(e.target), skip: [...skip] }); itab = 'list'; istat = ''; iq = ''; await go('invoices'); toast(L('{0} issued', v.no)); invoiceModal(v); });
 }
+const openInvoice = guard(async (id) => invoiceModal(await api('invoice?id=' + id)));
 function invoiceModal(v) {
-  const d = (k, x) => (x ? `<dt>${k}</dt><dd>${x}</dd>` : '');
-  const m = modal(v.no, `<div class="head"><b style="font-size:1.15rem;overflow-wrap:anywhere;min-width:0">${esc(v.party)}</b><span class="tags"><span class="tag ${v.type === 'dispatch' ? 'info' : 'kont'}">${sideOf(v.type)}</span>${itag(v)}</span></div><p class="num" style="font-size:2rem;font-weight:750;line-height:1.1">${cash(v.total)}</p>
-    <dl>${d(L('Issued'), `${dm(v.at, { dateStyle: 'medium' })}, ${esc(v.by)}`)}${d(L('Pay by'), v.due && dm(v.due, { dateStyle: 'medium' }))}${d(L('Period'), `${dm(v.since)} – ${dm(v.until)}`)}${d(L('Net weight'), tonnes(v.net))}${v.tax_rate ? d(L('Subtotal'), cash(v.subtotal)) + d(`${esc(v.tax_name || L('Tax'))} ${v.tax_rate}%`, cash(v.tax)) : ''}${d(L('Paid'), v.paid_at && when(v.paid_at))}${d(L('Notes'), esc(v.notes))}${d(L('Void reason'), esc(v.void_reason))}</dl>
+  const d = (k, x) => (x ? `<dt>${k}</dt><dd>${x}</dd>` : ''), con = v.doc === 'con', left = v.total - v.credited, live = v.status !== 'void';
+  const link = (x, name, sub) => `<button type="button" class="row inv" data-doc="${x.id}"><i class="dot">${svg(DOC[x.doc]?.[1] || 'invoices')}${miDot(x)}</i><span class="mid"><b class="cut">${esc(x.no)}</b><small class="cut">${name}</small></span><span class="r"><b class="num">${sub}</b></span></button>`;
+  const line = (l) => { const tk = l.ticket_id, inv = l.item[0] === 'i', tag = tk || inv ? 'button' : 'div'; return `<${tag} class="row" ${inv ? `data-doc="${l.item.slice(1)}"` : tk ? `data-tk="${tk}"` : ''}><b class="cut">${esc(inv ? l.ticket_no : [l.plate, l.unit].filter(Boolean).join(', ') || l.product)}</b><b class="r num">${cash(l.amount)}</b>${tk || inv ? `<span class="small soft cut">${esc(l.product)}, ${dm(l.at)}</span><span class="r small soft num">${kg(l.net)} kg</span>` : ''}</${tag}>`; };
+  const can = { void: live && !v.credits.length && !(v.combo && !v.doc), credit: live && v.doc !== 'cn' && left > 0, pay: live && !v.doc && left > 0 }, first = v.mi && v.mi.on !== 'off' && live && !v.combo && !v.mi.need.self && !v.mi.need.ref && ['', 'invalid', 'cancelled'].includes(v.mi_status);
+  const m = modal(v.no, `<div class="head"><b style="font-size:1.15rem;overflow-wrap:anywhere;min-width:0">${esc(pname(v.party))}</b><span class="tags">${v.doc === 'cn' ? '' : `<span class="tag ${v.type === 'dispatch' ? 'info' : 'kont'}">${sideOf(v.type)}</span>`}${itag(v)}</span></div><p class="num" style="font-size:2rem;font-weight:750;line-height:1.1">${v.doc === 'cn' ? '−' : ''}${cash(v.total)}</p>
+    <dl>${d(L('Issued'), `${dm(v.at, { dateStyle: 'medium' })}, ${esc(v.by)}`)}${d(L('Pay by'), v.due && dm(v.due, { dateStyle: 'medium' }))}${v.doc === 'cn' ? '' : d(L('Period'), `${dm(v.since)} – ${dm(v.until)}`)}${v.net ? d(L('Net weight'), tonnes(v.net)) : ''}${v.tax ? d(L('Subtotal'), cash(v.subtotal)) + d(`${esc(v.tax_name || L('Tax'))}${con ? '' : ` ${v.tax_rate}%`}`, cash(v.tax)) : ''}${v.credited ? d(L('Credited'), `−${cash(v.credited)}`) + d(L('Balance'), `<b>${cash(left)}</b>`) : ''}${d(L('Paid'), !v.doc && v.paid_at && when(v.paid_at))}${d(v.doc === 'cn' ? L('Reason') : L('Notes'), esc(v.notes))}${d(L('Void reason'), esc(v.void_reason))}</dl>
+    ${v.ref ? `<div class="trucks">${link(v.ref, L('The invoice this credits'), cash(v.ref.total))}</div>` : ''}${v.credits.length ? `<div class="trucks">${v.credits.map((x) => link(x, L('Credit note'), `−${cash(x.total)}`)).join('')}</div>${v.status === 'paid' && !v.doc ? `<p class="note wait">${L('This invoice was already paid. Return the credited amount yourself.')}</p>` : ''}` : ''}
     <div id="mi">${miPanel(v)}</div>
-    <details><summary>${N(v.lines.length, '1 load', '{0} loads')}</summary><div class="trucks">${v.lines.map((l) => `<button class="row" data-tk="${l.ticket_id}"><b class="cut">${esc([l.plate, l.unit].filter(Boolean).join(', '))}</b><b class="r num">${cash(l.amount)}</b><span class="small soft cut">${esc(l.product)}, ${dm(l.at)}</span><span class="r small soft num">${kg(l.net)} kg</span></button>`).join('')}</div></details>
-    <div class="acts">${v.status === 'void' ? '' : `<button class="btn red" id="ivoid">${svg('ban')}${L('Void')}</button><button class="btn" id="ipaid">${svg(v.status === 'paid' ? 'undo' : 'check')}${v.status === 'paid' ? L('Mark as unpaid') : L('Mark as paid')}</button>`}<button class="btn ${v.mi && v.mi.on !== 'off' && ['', 'invalid', 'cancelled'].includes(v.mi_status) && v.status !== 'void' ? '' : 'pri'}" id="isend">${svg('mail')}${L('Email or WhatsApp')}</button></div>`);
+    ${v.lines[0]?.item === 'a' ? '' : `<details><summary>${con ? N(v.lines.length, '1 sale', '{0} sales') : N(v.lines.length, '1 load', '{0} loads')}</summary><div class="trucks">${v.lines.map(line).join('')}</div></details>`}
+    <div class="acts even">${can.void ? `<button class="btn red" id="ivoid">${svg('ban')}${L('Void')}</button>` : ''}${can.credit ? `<button class="btn" id="icredit">${svg('undo')}${L('Credit note')}</button>` : ''}${can.pay ? `<button class="btn" id="ipaid">${svg(v.status === 'paid' ? 'undo' : 'check')}${v.status === 'paid' ? L('Mark as unpaid') : L('Mark as paid')}</button>` : ''}${con ? `<a class="btn" href="/api/pdf-invoice?id=${v.id}&lang=${lang}" target="_blank" rel="noopener">${svg('file')}${L('Open PDF')}</a>` : `<button class="btn ${first ? '' : 'pri'}" id="isend">${svg('mail')}${L('Email or WhatsApp')}</button>`}</div>`);
   miWire(m, v);
   $$('[data-tk]', m).forEach((b) => { b.onclick = guard(() => showTicket(+b.dataset.tk)); });
+  $$('[data-doc]', m).forEach((b) => { b.onclick = () => openInvoice(+b.dataset.doc); });
   const act = async (x, msg) => { await api('invoice', { id: v.id, ...x }); closeModal(); toast(msg); await go('invoices'); };
   if ($('#ipaid', m)) $('#ipaid', m).onclick = guard(() => act({ act: v.status === 'paid' ? 'unpaid' : 'paid' }, L('Invoice updated')));
+  if ($('#icredit', m)) $('#icredit', m).onclick = guard(() => creditModal(v));
   if ($('#ivoid', m)) $('#ivoid', m).onclick = () => {
-    const n = modal(L('Void {0}', v.no), `<p>${L('Its loads can be invoiced again. The number is not reused.')}</p>${v.mi_status === 'valid' && (v.mi_env === 'live' || mods.mi === 'test') ? `<p class="note">${L('It is cancelled at LHDN too. LHDN allows this within 72 hours.')}</p>` : ''}<form><label>${L('Reason')}<input name="reason" minlength="5" maxlength="200" required></label><button class="btn red save">${svg('ban')}${L('Void invoice')}</button></form>`);
+    const what = v.doc === 'cn' ? L('The invoice goes back to its earlier balance. The number is not reused.') : con ? L('Its sales can be combined or sent one by one again. The number is not reused.') : L('Its loads can be invoiced again. The number is not reused.');
+    const n = modal(L('Void {0}', v.no), `<p>${what}</p>${v.mi_status === 'valid' && (v.mi_env === 'live' || mods.mi === 'test') ? `<p class="note">${L('It is cancelled at LHDN too. LHDN allows this within 72 hours.')}</p>` : ''}<form><label>${L('Reason')}<input name="reason" minlength="5" maxlength="200" required></label><button class="btn red save">${svg('ban')}${L('Void')}</button></form>`);
     $('form', n).onsubmit = guard(async (e) => {
       const f = { act: 'void', ...values(e.target) };
-      try { await act(f, L('Invoice voided')); } catch (x) { if (x.code !== 'mi_late') throw x; askAgain(x, L('Issue a credit note in the MyInvois portal first. Then void it here so its loads can be invoiced again.'), () => act({ ...f, noted: true }, L('Invoice voided'))); }
+      try { await act(f, L('{0} voided', v.no)); } catch (x) { // selepas 72 jam: nota kredit penuh menggantikan pembatalan
+        if (x.code !== 'mi_late' || v.doc) throw x;
+        askAgain(x, L('Issue a credit note for all of it instead? Its loads can then be invoiced again.'), () => creditModal(v, f.reason));
+      }
     });
   };
-  $('#isend', m).onclick = () => sendDoc({ kind: 'invoice', id: v.id, no: v.no, url: `/api/pdf-invoice?id=${v.id}&lang=${lang}`, phone: v.contact.phone, email: v.contact.email, text: [`${v.type === 'dispatch' ? L('Invoice') : L('Supplier statement')} ${v.no}`, v.party, `${L('Total')}: ${cash(v.total)}`, v.due ? `${L('Due')}: ${dm(v.due, { dateStyle: 'medium' })}` : '', '', company].filter((x, i) => x || i === 4).join('\n') });
+  if ($('#isend', m)) $('#isend', m).onclick = () => sendDoc({ kind: 'invoice', id: v.id, no: v.no, url: `/api/pdf-invoice?id=${v.id}&lang=${lang}`, phone: v.contact.phone, email: v.contact.email, text: [`${docName(v)} ${v.no}`, v.party, `${L('Total')}: ${cash(v.total)}`, v.due ? `${L('Due')}: ${dm(v.due, { dateStyle: 'medium' })}` : '', '', company].filter((x, i) => x || i === 4).join('\n') });
+}
+// Nota kredit: muatan penuh, atau sejumlah wang sahaja (beza harga, barang rosak).
+async function creditModal(v, why = '') {
+  const done = new Set(); for (const c of v.credits) for (const l of (await api('invoice?id=' + c.id)).lines) done.add(l.item.slice(1));
+  const rows = v.doc ? [] : v.lines.filter((l) => !done.has(l.item)), on = new Set(why ? rows.map((l) => l.item) : []), left = v.total - v.credited; let how = rows.length ? 'loads' : 'money';
+  const m = modal(L('Credit note'), `<p class="soft">${L('For {0}, {1}. Up to {2}.', `<b>${esc(v.no)}</b>`, esc(pname(v.party)), cash(left))}</p>${rows.length ? seg('ch', [['loads', L('Whole loads')], ['money', L('An amount')]], how) : ''}
+    <form id="cf"><div data-how="loads" class="body"><div class="trucks picks fresh">${rows.map((l) => `<button type="button" class="row" data-c="${l.item}" aria-pressed="${on.has(l.item)}"><i class="tick">${svg('check')}</i><span class="mid"><b class="cut">${esc([l.plate, l.unit].filter(Boolean).join(', '))}</b><small class="cut">${esc(l.product)}, ${dm(l.at)}</small></span><span class="r"><b class="num">${cash(l.amount)}</b><small class="num">${kg(l.net)} kg</small></span></button>`).join('')}</div>${flip(0, 'again', L('These loads can be invoiced again'), !!why)}</div>
+      <div data-how="money"><label>${v.tax ? L('Amount before tax ({0})', esc(mods.cur)) : L('Amount ({0})', esc(mods.cur))}<input name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" max="${left.toFixed(2)}"></label></div>
+      <label>${L('Reason')}<input name="reason" minlength="5" maxlength="200" required value="${esc(why)}" placeholder="${L('Example: price was too high')}"></label><dl class="res num" id="csum"></dl><button class="btn pri save">${svg('undo')}${L('Issue credit note')}</button></form>`);
+  const f = $('#cf', m), draw = () => {
+    $$('[data-how]', m).forEach((x) => { x.hidden = x.dataset.how !== how; }); f.amount.required = how === 'money'; f.amount.disabled = how !== 'money';
+    const pick = rows.filter((l) => on.has(l.item)), sub = how === 'money' ? +f.amount.value || 0 : pick.reduce((a, l) => a + l.amount, 0), tax = how === 'loads' && pick.length === v.lines.length ? v.tax : Math.round(sub * v.tax_rate) / 100;
+    $('#csum', m).innerHTML = `${v.tax ? `<dt>${L('Subtotal')}</dt><dd>${cash(sub)}</dd><dt>${esc(v.tax_name || L('Tax'))}</dt><dd>${cash(tax)}</dd>` : ''}<dt><b>${L('Credit')}</b></dt><dd><b>${cash(sub + tax)}</b></dd>`;
+    $('.save', f).disabled = !sub;
+  };
+  $$('[data-ch]', m).forEach((b) => { b.onclick = () => { how = b.dataset.ch; press('.modal [data-ch]', (x) => x === b); draw(); }; });
+  $$('[data-c]', m).forEach((b) => { b.onclick = () => { const k = b.dataset.c; if (on.has(k)) on.delete(k); else on.add(k); b.setAttribute('aria-pressed', on.has(k)); draw(); }; });
+  f.oninput = draw; draw();
+  f.onsubmit = guard(async () => {
+    const c = await api('credit', { id: v.id, reason: f.reason.value, ...(how === 'money' ? { amount: f.amount.value } : { items: [...on], again: f.again.checked }) });
+    itab = 'list'; istat = ''; iq = ''; await go('invoices'); toast(L('{0} issued', c.no)); invoiceModal(c);
+  });
+}
+// Invois gabungan bulanan untuk pembeli yang tidak meminta e-invois.
+async function combinePage() {
+  const [from, to] = monthRange(cmon === 'last' ? -1 : 0), q = { type: cty, from, to }, r = await api('combine?' + new URLSearchParams(q)); if (page !== 'invoices' || itab !== 'con') return;
+  const end = new Date(); end.setDate(1); if (cmon !== 'last') end.setMonth(end.getMonth() + 1); end.setDate(7); const over = new Date().setHours(0, 0, 0, 0) > end, by = dm(end), sale = cty === 'dispatch', n = r.rows.length, sum = r.rows.reduce((a, x) => a + x.total, 0);
+  const row = (x, tag) => { const inv = x.item[0] === 'i'; return `<button type="button" class="row inv" ${inv ? `data-doc="${x.item.slice(1)}"` : `data-tk="${x.ticket_id}"`}><i class="dot ${sale ? '' : 'g-fix'}">${svg(inv ? 'invoices' : 'weigh')}</i><span class="mid"><b class="cut">${esc(inv ? x.party : L('No company on the ticket'))}</b><small class="cut">${esc(x.no)}, ${dm(x.at)}</small></span><span class="r"><b class="num">${cash(x.total)}</b>${tag || ''}</span></button>`; };
+  $('#pane').innerHTML = `<div class="fbar">${pick('cy', [['dispatch', L('Sales')], ['receive', L('Purchases')]], cty, L('Type'))}${pick('cm', [['last', L('Last month')], ['this', L('This month')]], cmon, L('Period'))}</div>
+    ${n ? `<section class="week ${cmon === 'last' ? 'wait' : 'calm'}"><div><b class="num">${cash(sum)}</b><span>${sale ? N(n, '1 sale is not at LHDN yet', '{0} sales are not at LHDN yet') : N(n, '1 purchase is not at LHDN yet', '{0} purchases are not at LHDN yet')}. ${cmon === 'last' ? (over ? L('It was due by {0}. Send it as soon as you can.', by) : L('Send it by {0}.', by)) : L('Wait until the month ends, then send it by {0}.', by)}</span></div><button class="btn ${cmon === 'last' ? 'pri' : ''}" id="cgo">${svg('merge')}${L('Combine and send')}</button></section>` : ''}
+    <section class="card body"><div><h2>${sale ? L('Sales to combine') : L('Purchases to combine')}</h2><p class="soft">${sale ? L('For buyers who did not ask for their own e-invoice. They go to LHDN together as one e-invoice for the month.') : L('From people who are not in business, with a MyKad and self-billed switched on in Lists.')}</p></div><div class="trucks">${r.rows.map((x) => row(x)).join('') || `<div class="empty full nil"><i class="dot">${svg('check')}</i><p>${L('Nothing to combine for this month.')}</p></div>`}</div></section>
+    ${r.big.length || r.bare ? `<section class="card body"><div><h2>${L('Not included')}</h2>${r.big.length ? `<p class="soft">${L('Above RM10,000 each one needs its own e-invoice. Open it and send it.')}</p>` : ''}</div>${r.big.length ? `<div class="trucks">${r.big.map((x) => row(x, x.item[0] === 'i' ? '' : `<span class="tag wait">${L('Needs a company')}</span>`)).join('')}</div>` : ''}${r.bare ? `<div class="note wait hint"><span>${N(r.bare, '1 ticket without a company has no price yet.', '{0} tickets without a company have no price yet.')}</span><button type="button" class="btn sm" id="toprice">${svg('coin')}${L('Set prices')}</button></div>` : ''}</section>` : ''}`;
+  onPick('cy', (v) => { cty = v; go('invoices'); }); onPick('cm', (v) => { cmon = v; go('invoices'); });
+  $$('#pane [data-doc]').forEach((b) => { b.onclick = () => openInvoice(+b.dataset.doc); }); $$('#pane [data-tk]').forEach((b) => { b.onclick = guard(() => showTicket(+b.dataset.tk)); });
+  if ($('#toprice')) $('#toprice').onclick = () => { itab = 'price'; go('invoices'); };
+  if (n) $('#cgo').onclick = () => combineModal(r.rows, q);
+}
+function combineModal(rows, q) {
+  const skip = new Set(), m = modal(L('Combine {0}', dm(dayOf(q.from), { month: 'long', year: 'numeric' })), `<p class="soft">${L('Leave out buyers who asked for their own e-invoice, and send theirs one by one.')}</p><div class="trucks picks">${rows.map((x) => `<button type="button" class="row" data-c="${x.item}" aria-pressed="true"><i class="tick">${svg('check')}</i><span class="mid"><b class="cut">${esc(x.party || x.plate)}</b><small class="cut">${esc(x.no)}, ${dm(x.at)}</small></span><span class="r"><b class="num">${cash(x.total)}</b></span></button>`).join('')}</div><dl class="res num" id="csum"></dl><button class="btn pri save">${svg('send')}${L('Combine and send')}</button>`);
+  const draw = () => { const on = rows.filter((x) => !skip.has(x.item)), sum = (k) => on.reduce((a, x) => a + x[k], 0); $('#csum', m).innerHTML = `<dt>${L('Subtotal')}</dt><dd>${cash(sum('amount'))}</dd>${sum('tax') ? `<dt>${L('Tax')}</dt><dd>${cash(sum('tax'))}</dd>` : ''}<dt><b>${L('Total')}</b></dt><dd><b>${cash(sum('total'))}</b></dd>`; $('.save', m).disabled = !on.length; }; draw();
+  $$('[data-c]', m).forEach((b) => { b.onclick = () => { const k = b.dataset.c; if (skip.has(k)) skip.delete(k); else skip.add(k); b.setAttribute('aria-pressed', !skip.has(k)); draw(); }; });
+  $('.save', m).onclick = guard(async () => { const v = await api('combine', { ...q, skip: [...skip] }); await go('invoices'); toast(L('{0} issued', v.no)); invoiceModal(v); });
 }
 // Kotak MyInvois dalam invois: keadaan semasa dan satu langkah seterusnya yang jelas.
 function miPanel(v) {
@@ -104,21 +162,26 @@ function miPanel(v) {
   const st = v.mi_status, test = (st ? v.mi_env : x.on) === 'test' ? ` <span class="tag">${L('Test')}</span>` : '', can = v.status !== 'void' && x.on !== 'off' && ['', 'invalid', 'cancelled'].includes(st), us = x.need.us.length, miss = us ? x.need.us : x.need.buyer, wait = st === 'queued' || st === 'sent';
   const [c, name] = st ? MI[st] : ['info', L('Not sent yet')];
   if (v.status === 'void' && !st) return '';
+  const box = (cls, text, id, icon, label, tag = '') => `<section class="mibox ${cls}"><div class="head"><b>MyInvois${test}</b>${tag}</div><p class="small">${text}</p><div class="acts"><button type="button" class="btn" id="${id}">${svg(icon)}${label}</button></div></section>`;
+  if (v.combo && !v.doc) return box(MI[v.combo.mi_status]?.[0] ?? '', L('It goes to LHDN inside the combined invoice {0}.', esc(v.combo.no)), 'miopen', 'merge', L('Open {0}', esc(v.combo.no)), v.combo.mi_status ? `<span class="tag ${MI[v.combo.mi_status][0]}">${MI[v.combo.mi_status][1]}</span>` : '');
+  if (can && x.need.self) return box('', L('The supplier normally sends you the e-invoice. Issue it yourself only if they are not in business, or are overseas.'), 'mifix', 'edit', L('Set up self-billed'));
+  if (can && x.need.ref) return box('', L('Send {0} to MyInvois first. The credit note refers to it.', esc(x.need.ref)), 'miopen', 'invoices', L('Open {0}', esc(x.need.ref)));
   const body = st === 'valid' ? `<p class="small">${L('Validated {0}', when(v.mi_valid_at))}</p>` : st === 'invalid' ? `<p class="small pre">${esc(miText(v.mi_error))}</p>` : wait ? `<p class="small">${x.busy ? `${esc(TR(x.busy))}. ${L('It will be tried again.')}` : L('This usually takes a few seconds. You can close this.')}</p>` : '';
   const need = can && miss.length ? `<p class="small">${us ? L('Your company details are missing: {0}', esc(miss.map((k) => MISS[k]).join(', '))) : L('This company is missing: {0}', esc(miss.map((k) => MISS[k]).join(', ')))}</p>` : '';
-  const btn = [can && (miss.length ? `<button type="button" class="btn pri" id="mifix">${svg('edit')}${L('Complete the details')}</button>` : `<button type="button" class="btn pri" id="misend">${svg('send')}${st === 'invalid' ? L('Send again') : L('Send to MyInvois')}</button>`), x.link && st === 'valid' && `<a class="btn" href="${esc(x.link)}" target="_blank" rel="noopener">${svg('link')}${L('Open at LHDN')}</a>`, st === 'valid' && x.on === v.mi_env && `<button type="button" class="btn" id="micheck">${svg('refresh')}${L('Check status')}</button>`].filter(Boolean).join('');
+  const btn = [can && (miss.length ? `<button type="button" class="btn pri" id="mifix">${svg('edit')}${L('Complete the details')}</button>` : `<button type="button" class="btn pri" id="misend">${svg('send')}${st === 'invalid' ? L('Send again') : v.type === 'receive' ? L('Send self-billed') : L('Send to MyInvois')}</button>`), x.link && st === 'valid' && `<a class="btn" href="${esc(x.link)}" target="_blank" rel="noopener">${svg('link')}${L('Open at LHDN')}</a>`, st === 'valid' && x.on === v.mi_env && `<button type="button" class="btn" id="micheck">${svg('refresh')}${L('Check status')}</button>`].filter(Boolean).join('');
   return `<section class="mibox ${c}"><div class="head"><b>MyInvois${test}</b><span class="tag ${c}">${wait ? '<i class="spin"></i>' : ''}${name}</span></div>${body}${need}${btn && `<div class="acts">${btn}</div>`}</section>`;
 }
 function miWire(m, v) {
   const show = (n) => { Object.assign(v, n); if (!$('#mi', m)?.isConnected) return; const h = miPanel(v); if ($('#mi', m).dataset.h !== h) { $('#mi', m).dataset.h = h; $('#mi', m).innerHTML = h; } wire2(); };
   const poll = () => { if (!['queued', 'sent'].includes(v.mi_status)) return; setTimeout(async () => { if (!$('#mi', m)?.isConnected || m.closest('.bye')) return; try { const n = await api('invoice?id=' + v.id), was = v.mi_status; show(n); if (n.mi_status !== was && page === 'invoices' && itab === 'list') $('#irows')?.dispatchEvent(new Event('fresh')); } catch { /* cuba lagi */ } poll(); }, 2500); };
   const wire2 = () => {
+    if ($('#miopen', m)) $('#miopen', m).onclick = () => openInvoice((v.combo || v.ref).id);
     if ($('#misend', m)) $('#misend', m).onclick = guard(async () => { show(await api('mi-send', { id: v.id })); poll(); });
     if ($('#micheck', m)) $('#micheck', m).onclick = guard(async () => { show(await api('mi-check', { id: v.id })); toast(MI[v.mi_status]?.[1] || ''); });
     if ($('#mifix', m)) $('#mifix', m).onclick = guard(async () => {
       if (v.mi.need.us.length) { closeModal(); tab = 'mi'; return go('settings'); }
       const all = await api('lists'), p = all.party.find((x) => x.id === v.mi.party); if (!p) throw new Error(L('Add this company in Lists first'));
-      nameModal('party', { ...p, needTax: true }, async () => { invoiceModal(await api('invoice?id=' + v.id)); });
+      nameModal('party', { ...p, needTax: true, selfb: v.type === 'receive' || p.selfb }, async () => { invoiceModal(await api('invoice?id=' + v.id)); });
     });
   };
   wire2(); poll();
