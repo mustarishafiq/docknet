@@ -98,3 +98,7 @@ Before real use, compare the system with the indicator display at several weight
 Database: `data/weighbridge.db`. Daily backup: `data/backup/` (last 30). Copy the backup folder somewhere else too, because a disk failure would affect both.
 
 Test: `npm test`
+
+## License
+
+[MIT](LICENSE). The Onest font keeps its own license, the [SIL Open Font License 1.1](public/onest-LICENSE.txt).

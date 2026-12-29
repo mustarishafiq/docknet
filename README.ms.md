@@ -83,3 +83,7 @@ Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan
 Database: `data/weighbridge.db`. Backup harian: `data/backup/` (30 terakhir). Salin folder backup ke lokasi lain juga, kerana kerosakan disk akan melibatkan kedua-duanya.
 
 Test: `npm test`
+
+## Lesen
+
+[MIT](LICENSE). Font Onest kekal di bawah lesennya sendiri, [SIL Open Font License 1.1](public/onest-LICENSE.txt).
