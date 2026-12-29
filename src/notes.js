@@ -1,12 +1,14 @@
 'use strict';
-// Nota kredit dan invois gabungan bulanan. Kedua-duanya disimpan dalam jadual invois dengan doc='cn' atau 'con',
-// dan sentiasa berstatus 'paid' supaya tidak dikira sebagai hutang. Kaedah ini digabungkan ke dalam Store.
+// Nota dan invois gabungan bulanan, disimpan dalam jadual invois dengan doc:
+//   cn nota kredit (kurangkan bayaran), rn nota bayaran balik (wang dipulangkan), dn nota debit (tambah bayaran), con gabungan.
+// cn, rn dan con sentiasa berstatus 'paid' supaya tidak dikira sebagai hutang. dn ialah hutang baharu seperti invois.
+// Kaedah ini digabungkan ke dalam Store.
 const sen = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
-const CN = { dispatch: 'CN', receive: 'SCN' }, CON = { dispatch: 'CON', receive: 'SCON' };
+const NOTE = { cn: ['CN', 'credit_note', 'credit'], dn: ['DN', 'debit_note', 'debit'], rn: ['RN', 'refund_note', 'refund'] }, CON = { dispatch: 'CON', receive: 'SCON' };
 // Garis Panduan Khusus e-Invois LHDN 3.7: jualan melebihi RM10,000 perlu e-invois sendiri. Bahagian 16: syarikat
 // dengan hasil sehingga RM5 juta setahun boleh menggabungkan semuanya sehingga 31 Disember 2027.
 const LIMIT = 10000, EASY_END = new Date(2028, 0, 1).getTime();
-const CREDITED = "(SELECT COALESCE(ROUND(SUM(c.total),2),0) FROM invoices c WHERE c.ref_id=i.id AND c.doc='cn' AND c.status<>'void')";
+const CREDITED = "(SELECT COALESCE(ROUND(SUM(c.total),2),0) FROM invoices c WHERE c.ref_id=i.id AND c.doc IN ('cn','rn') AND c.status<>'void')";
 const COMBO = "FROM invoice_lines l JOIN invoices c ON c.id=l.invoice_id WHERE c.doc='con' AND c.status<>'void' AND l.item='i'||";
 
 module.exports = (AppError) => ({
@@ -26,19 +28,21 @@ module.exports = (AppError) => ({
     for (const l of lines) { const c = { invoice_id: id, ...l }, n = Object.keys(c); this.run(`INSERT INTO invoice_lines (${n}) VALUES (${n.map(() => '?')})`, ...Object.values(c)); }
     return id;
   },
-  // Kaitan sesuatu dokumen: nota kreditnya, invois asalnya, dan invois gabungan yang mengandunginya.
+  // Kaitan sesuatu dokumen: nota-notanya, dokumen yang diubah (ref), invois asal yang dirujuk LHDN (root),
+  // dan invois gabungan yang mengandunginya. Nota kredit untuk nota debit masih merujuk invois asal di LHDN.
   linksOf(v) {
-    const small = 'id,no,doc,type,status,total,at,mi_status,mi_env,mi_uuid', ref = v.doc === 'cn' ? this.get(`SELECT ${small} FROM invoices WHERE id=?`, v.ref_id) : null;
-    const credits = v.doc === 'cn' ? [] : this.all(`SELECT ${small} FROM invoices WHERE ref_id=? AND doc='cn' AND status<>'void' ORDER BY id`, v.id);
-    const at = v.doc === 'con' || ref?.doc === 'con' ? null : ref ? ref.id : v.id, combo = at ? this.get(`SELECT ${small.split(',').map((c) => 'c.' + c)} ${COMBO}CAST(? AS INTEGER)`, at) || null : null;
-    return { ref, credits, credited: sen(credits.reduce((a, c) => a + c.total, 0)), combo };
+    const small = 'id,no,doc,type,status,total,at,mi_status,mi_env,mi_uuid', one = (id) => this.get(`SELECT ${small},ref_id FROM invoices WHERE id=?`, id), ref = NOTE[v.doc] ? one(v.ref_id) : null, root = ref?.doc === 'dn' ? one(ref.ref_id) : ref;
+    const notes = this.all(`SELECT ${small} FROM invoices WHERE ref_id=? AND doc IN ('cn','rn','dn') AND status<>'void' ORDER BY id`, v.id), credits = notes.filter((n) => n.doc !== 'dn'), sum = (l) => sen(l.reduce((a, c) => a + c.total, 0));
+    const at = v.doc === 'con' || root?.doc === 'con' ? null : root ? root.id : v.id, combo = at ? this.get(`SELECT ${small.split(',').map((c) => 'c.' + c)} ${COMBO}CAST(? AS INTEGER)`, at) || null : null;
+    return { ref, root, adj: notes, credits, credited: sum(credits), refunded: sum(credits.filter((n) => n.doc === 'rn')), debited: sum(notes.filter((n) => n.doc === 'dn')), combo };
   },
-  credit({ id, items, amount, reason, again }, user) {
+  note({ id, kind = 'cn', items, amount, reason, again, due = null }, user) {
     return this.tx(() => {
-      const v = this.invoice(id), whole = Array.isArray(items);
+      const v = this.invoice(id), whole = Array.isArray(items), more = kind === 'dn', [pre, doc, act] = NOTE[kind];
       if (v.status === 'void') throw new AppError(409, 'void', 'The invoice is already voided');
-      if (v.doc === 'cn' || (whole && v.doc)) throw new AppError(409, 'no_credit', 'A credit note can only be made for an invoice');
-      const left = sen(v.total - v.credited); if (left <= 0) throw new AppError(409, 'credited', 'This invoice is already fully credited');
+      if (v.doc === 'cn' || v.doc === 'rn' || (more && v.doc === 'dn') || (whole && (v.doc || more))) throw new AppError(409, 'no_credit', 'This note can only be made for an invoice');
+      if (kind === 'rn' && v.status !== 'paid') throw new AppError(409, 'not_paid', 'Mark it as paid before you refund it');
+      const left = more ? Infinity : sen(v.total - v.credited); if (left <= 0) throw new AppError(409, 'credited', 'This invoice is already fully credited');
       let lines, sub, tax;
       if (whole) {
         const done = new Set(v.credits.flatMap((c) => this.all('SELECT item FROM invoice_lines WHERE invoice_id=?', c.id).map((l) => l.item.slice(1))));
@@ -51,21 +55,21 @@ module.exports = (AppError) => ({
         sub = sen(amount); tax = sen(sub * v.tax_rate / 100); if (sen(sub + tax - left) > 0 && sen(sub + tax - left) <= 0.02) tax = sen(left - sub);
         lines = [{ item: 'a', ticket_id: 0, ticket_no: '', plate: '', at: Date.now(), product: reason, unit: '', net: 0, price: sub, amount: sub }];
       }
-      if (sen(sub + tax) > left) throw new AppError(409, 'too_much', `The credit can't be more than ${left.toFixed(2)}, tax included`);
-      const now = Date.now(), no = this.nextNo(CN[v.type]), n = this.addDoc({ no, type: v.type, doc: 'cn', ref_id: id, party: v.party, address: v.address, at: now, since: v.since, until: v.until, net: Math.round(lines.reduce((a, l) => a + l.net, 0) * 1000) / 1000, subtotal: sub, tax_name: v.tax_name, tax_rate: v.tax_rate, tax, total: sen(sub + tax), currency: v.currency, notes: reason, status: 'paid', paid_at: now, by: user.name }, lines);
+      if (sen(sub + tax) > left) throw new AppError(409, 'too_much', `The amount can't be more than ${left.toFixed(2)}, tax included`);
+      const now = Date.now(), open = more && v.doc !== 'con', no = this.nextNo((v.type === 'receive' ? 'S' : '') + pre), n = this.addDoc({ no, type: v.type, doc: kind, ref_id: id, party: v.party, address: v.address, at: now, since: v.since, until: v.until, net: Math.round(lines.reduce((a, l) => a + l.net, 0) * 1000) / 1000, subtotal: sub, tax_name: v.tax_name, tax_rate: v.tax_rate, tax, total: sen(sub + tax), currency: v.currency, notes: reason, due: open ? due : null, status: open ? 'issued' : 'paid', paid_at: open ? null : now, by: user.name }, lines);
       this.run('UPDATE invoices SET status=status WHERE id=?', id); // hantar baki baharu ke ibu pejabat
-      const c = this.invoice(n); this.audit(user.username, 'invoice', null, { name: no, act: 'credit', of: v.no, total: c.total, reason }); this.event('credit_note.issued', () => this.publicInvoice(c));
+      const c = this.invoice(n); this.audit(user.username, 'invoice', null, { name: no, act, of: v.no, total: c.total, reason }); this.event(`${doc}.issued`, () => this.publicInvoice(c));
       return c;
     });
   },
   // Dipanggil sebelum LHDN diminta membatalkan, supaya kedua-dua belah tidak bercanggah.
   assertVoid(v) {
     if (v.status === 'void') throw new AppError(409, 'void', 'The invoice is already voided');
-    if (v.credits.length) throw new AppError(409, 'has_credit', `Void credit note ${v.credits[0].no} first`);
+    if (v.adj.length) throw new AppError(409, 'has_note', `Void ${v.adj[0].no} first`);
     if (!v.doc && v.combo) throw new AppError(409, 'in_combo', `This is already in ${v.combo.no}. Issue a credit note instead.`);
-    if (v.doc === 'cn') for (const l of v.lines) {
+    if (v.doc === 'cn' || v.doc === 'rn') for (const l of v.lines) {
       const item = l.item.slice(1), was = this.get('SELECT free FROM invoice_lines WHERE invoice_id=? AND item=?', v.ref_id, item);
-      const now = was?.free && this.get("SELECT i.no FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.status<>'void' AND i.doc<>'cn' AND l.free=0 AND l.item=? AND i.id<>?", item, v.ref_id);
+      const now = was?.free && this.get("SELECT i.no FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.status<>'void' AND i.doc NOT IN ('cn','rn') AND l.free=0 AND l.item=? AND i.id<>?", item, v.ref_id);
       if (now) throw new AppError(409, 'invoiced', `This is already in invoice ${now.no}. Void that invoice first.`);
     }
   },
@@ -95,5 +99,6 @@ module.exports = (AppError) => ({
     });
   },
 });
+module.exports.NOTE = NOTE;
 module.exports.CREDITED = CREDITED;
 module.exports.COMBO = COMBO;

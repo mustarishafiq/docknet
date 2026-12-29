@@ -125,7 +125,7 @@ module.exports = (ctx) => {
       need(f.product, 'Choose a product'); return store.savePrice(f, user);
     } },
     'GET /api/unbilled': { admin: true, fn: ({ q }) => { const f = invoiceFields(Object.fromEntries(q)); return f.party || q.get('list') ? store.billable(f) : store.unbilled(f); } },
-    'GET /api/invoices': { admin: true, fn: ({ q }) => store.invoices({ q: text(q.get('q')), status: ['issued', 'paid', 'void', 'late', 'mi_bad', 'cn', 'con'].includes(q.get('status')) ? q.get('status') : '', type: ['receive', 'dispatch'].includes(q.get('type')) ? q.get('type') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
+    'GET /api/invoices': { admin: true, fn: ({ q }) => store.invoices({ q: text(q.get('q')), status: ['issued', 'paid', 'void', 'late', 'mi_bad', 'notes', 'con'].includes(q.get('status')) ? q.get('status') : '', type: ['receive', 'dispatch'].includes(q.get('type')) ? q.get('type') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
     'GET /api/invoice': { admin: true, fn: ({ q }) => mi.view(store.invoice(id(q.get('id'), 'Invoice'))) },
     'POST /api/invoice': { admin: true, fn: async ({ body, user }) => {
       if (body.id) {
@@ -138,9 +138,9 @@ module.exports = (ctx) => {
       const v = store.issue({ ...invoiceFields(body), skip: (body.skip || []).map(String), due: body.due ? dayStart(body.due) : null, notes: text(body.notes, 400), tax_name: c.taxName, tax_rate: c.taxRate, currency: c.currency }, user);
       return auto(v);
     } },
-    'POST /api/credit': { admin: true, fn: ({ body, user }) => {
-      const reason = text(body.reason, 200); need(reason.length >= 5, 'Enter the reason for the credit'); need(body.items == null || (Array.isArray(body.items) && body.items.length <= 5000), 'The list is not valid');
-      return auto(store.credit({ id: id(body.id, 'Invoice'), reason, again: body.again === true, ...(body.items ? { items: body.items.map(String) } : { amount: numberIn(body.amount, 0.01, 1e12, 'Amount') }) }, user));
+    'POST /api/note': { admin: true, fn: ({ body, user }) => {
+      const reason = text(body.reason, 200); need(reason.length >= 5, 'Enter the reason for the note'); need(body.items == null || (Array.isArray(body.items) && body.items.length <= 5000), 'The list is not valid');
+      return auto(store.note({ id: id(body.id, 'Invoice'), kind: oneOf(body.kind || 'cn', ['cn', 'dn', 'rn'], 'Note'), due: body.due ? dayStart(body.due) : null, reason, again: body.again === true, ...(body.items ? { items: body.items.map(String) } : { amount: numberIn(body.amount, 0.01, 1e12, 'Amount') }) }, user));
     } },
     'GET /api/combine': { admin: true, fn: ({ q }) => store.combinable(monthOf(Object.fromEntries(q)), cfg()) },
     'POST /api/combine': { admin: true, fn: ({ body, user }) => {
@@ -221,7 +221,7 @@ module.exports = (ctx) => {
       return { data: store.all("SELECT id FROM tickets WHERE id>? AND (?='' OR status=?) AND in_at>=? AND in_at<? ORDER BY id LIMIT ?", after, st, st, from, to, limit).map((t) => store.publicTicket(t.id)) };
     },
     'GET tickets/:id': ({ n }) => store.publicTicket(n),
-    'GET invoices': ({ q }) => { const { limit, after } = page(q); return { data: store.all('SELECT id FROM invoices WHERE id>? AND doc=? ORDER BY id LIMIT ?', after, { credit_note: 'cn', combined: 'con' }[q.get('document')] || '', limit).map((v) => store.publicInvoice(store.invoice(v.id))) }; },
+    'GET invoices': ({ q }) => { const { limit, after } = page(q); return { data: store.all('SELECT id FROM invoices WHERE id>? AND doc=? ORDER BY id LIMIT ?', after, { credit_note: 'cn', debit_note: 'dn', refund_note: 'rn', combined: 'con' }[q.get('document')] || '', limit).map((v) => store.publicInvoice(store.invoice(v.id))) }; },
     'GET invoices/:id': ({ n }) => store.publicInvoice(store.invoice(n)),
     'GET orders': ({ q }) => ({ data: store.orders(['open', 'closed'].includes(q.get('status')) ? q.get('status') : '').map(orderOut) }),
     'GET weighbridges': () => ({ data: [...units.values()].map((u) => { const s = u.snapshot(); return { id: u.id, name: u.row.name, branch: u.row.site, status: { low: 'empty', ready: 'stable', locked: 'recorded' }[s.status] || s.status, weight_kg: s.value }; }) }),

@@ -12,7 +12,7 @@ const one = (...list) => (v) => (list.includes(v) ? v : list[0]);
 const COLS = {
   t: { ticket_no: str(40), status: one('open', 'closed', 'void'), vehicle: one('lori', 'container', 'tank'), type: one('receive', 'dispatch'), plate: str(20), party: str(80), product: str(80), driver: str(80), do_no: str(80), order_no: str(60), remarks: str(240), in_at: num, in_weight: num, in_by: str(80), in_source: str(10), in_name: str(90), out_at: num, out_weight: num, out_by: str(80), out_source: str(10), out_name: str(90), gross: num, tare: num, net: num, do_weight: num, over_by: num, void_reason: str(200), sim: bit },
   b: { kind: one('container', 'trailer'), number: str(24), size: str(12), party: str(80), product: str(80), status: one('truck', 'yard', 'out', 'void'), state: one('empty', 'full'), type: one('receive', 'dispatch'), in_ticket: num, in_no: str(40), in_plate: str(20), in_at: num, out_ticket: num, out_no: str(40), out_plate: str(20), out_at: num, empty_w: num, full_w: num, net: num, joint: num, joint_state: one('empty', 'full'), sim: bit },
-  i: { no: str(40), type: one('dispatch', 'receive'), party: str(80), at: num, due: num, net: num, total: num, currency: str(6), status: one('issued', 'paid', 'void'), doc: one('', 'cn', 'con'), credited: num },
+  i: { no: str(40), type: one('dispatch', 'receive'), party: str(80), at: num, due: num, net: num, total: num, currency: str(6), status: one('issued', 'paid', 'void'), doc: one('', 'cn', 'con', 'dn', 'rn'), credited: num },
 };
 const LIKE = (q) => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
 const REAL = '(x.sim=0 OR s.sim=1)'; // simulasi hanya dikira bagi tapak yang masih mencuba sistem
@@ -162,7 +162,7 @@ module.exports = (AppError) => ({
     return this.all(`SELECT x.*, s.name site FROM site_boxes x JOIN sites s ON s.id=x.site_id WHERE x.status='yard' ${this.sitesOf(site)} AND (x.number LIKE ? ESCAPE '\\' OR x.party LIKE ? ESCAPE '\\' OR x.product LIKE ? ESCAPE '\\') ORDER BY x.in_at DESC LIMIT 300`, l, l, l);
   },
   siteInvoices({ q = '', status = '', site, offset = 0 }) {
-    const l = LIKE(q), day = new Date().setHours(0, 0, 0, 0), late = status === 'late', plain = "COALESCE(x.doc,'')=''", left = 'x.total-COALESCE(x.credited,0)', st = late ? 'issued' : status;
+    const l = LIKE(q), day = new Date().setHours(0, 0, 0, 0), late = status === 'late', plain = "COALESCE(x.doc,'') IN ('','dn')", left = 'x.total-COALESCE(x.credited,0)', st = late ? 'issued' : status;
     const w = `FROM site_invoices x JOIN sites s ON s.id=x.site_id WHERE (?='' OR (x.status=? AND (x.status='void' OR ${plain}))) ${late ? `AND x.due<${day} AND ${left}>0` : ''} ${this.sitesOf(site)} AND (x.no LIKE ? ESCAPE '\\' OR x.party LIKE ? ESCAPE '\\')`, a = [st, st, l, l];
     const sum = (t) => this.get(`SELECT COALESCE(ROUND(SUM(${left}),2),0) n, COALESCE(ROUND(SUM(CASE WHEN x.due<? THEN ${left} END),2),0) late FROM site_invoices x WHERE ${plain} AND x.status='issued' AND x.type=? ${this.sitesOf(site)}`, day, t);
     return { rows: this.all(`SELECT x.*, s.name site ${w} ORDER BY x.at DESC, x.id DESC LIMIT 100 OFFSET ?`, ...a, offset), total: this.get(`SELECT COUNT(*) n ${w}`, ...a).n, owed: sum('dispatch'), owing: sum('receive') };

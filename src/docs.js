@@ -47,16 +47,17 @@ function slip(t, c, lang, order) {
   ['Operator', L('Driver')].forEach((s, i) => { const x = d.m + i * (w + 40); d.line(x, y, x + w, y, INK).text(s, x, y + 13, { size: 9, color: SOFT }); });
   return d.end();
 }
-const docName = (v) => ({ cn: 'Credit note', con: 'Combined invoice' }[v.doc] || (v.type === 'dispatch' ? 'Invoice' : 'Supplier statement'));
+const docName = (v) => ({ cn: 'Credit note', dn: 'Debit note', rn: 'Refund note', con: 'Combined invoice' }[v.doc] || (v.type === 'dispatch' ? 'Invoice' : 'Supplier statement'));
 function invoice(v, c, lang) {
-  const { L, TR, day, time } = tools(lang), d = new Pdf('a4', 40), sale = v.type === 'dispatch', self = !sale && v.mi_status === 'valid', con = v.doc === 'con';
-  letterhead(d, c, v.doc === 'cn' ? (self ? L('SELF-BILLED CREDIT NOTE') : L('CREDIT NOTE')) : con ? L('COMBINED INVOICE') : sale ? L('INVOICE') : self ? L('SELF-BILLED INVOICE') : L('SUPPLIER STATEMENT'), v.no, v.status === 'void' ? L('VOID') : '');
+  const { L, TR, day, time } = tools(lang), d = new Pdf('a4', 40), sale = v.type === 'dispatch', self = !sale && v.mi_status === 'valid', con = v.doc === 'con', owed = !v.doc || v.doc === 'dn';
+  const TITLE = { cn: [L('CREDIT NOTE'), L('SELF-BILLED CREDIT NOTE')], dn: [L('DEBIT NOTE'), L('SELF-BILLED DEBIT NOTE')], rn: [L('REFUND NOTE'), L('SELF-BILLED REFUND NOTE')] }[v.doc];
+  letterhead(d, c, TITLE ? TITLE[+self] : con ? L('COMBINED INVOICE') : sale ? L('INVOICE') : self ? L('SELF-BILLED INVOICE') : L('SUPPLIER STATEMENT'), v.no, v.status === 'void' ? L('VOID') : '');
   const top = d.y; d.text(sale ? L('Bill to') : L('Supplier'), d.m, d.y + 10, { size: 9, color: SOFT }); d.y += 15;
   d.para(v.party, d.m, 260, { size: 12, bold: true }); if (v.address) d.para(v.address, d.m, 260, { size: 9.5 });
   const mi = v.mi_status === 'valid' && linkOf(v), ID = { BRN: L('Reg. no.'), NRIC: L('IC no.'), PASSPORT: 'Passport', ARMY: L('Army no.') };
   if (mi && v.contact.tin) d.para([`TIN: ${v.contact.tin}`, `${ID[v.contact.id_type] || ID.BRN}: ${v.contact.id_no}`, v.contact.sst && `SST: ${v.contact.sst}`].filter(Boolean).join('   '), d.m, 280, { size: 8.5, color: SOFT });
   const y2 = d.y; d.y = top;
-  for (const [k, x] of [[L('Date'), day(v.at)], [L('Pay by'), v.due && day(v.due)], [L('For invoice'), v.ref?.no], [L('Period'), `${day(v.since)} – ${day(v.until)}`], [L('Status'), v.status === 'paid' && !v.doc ? L('Paid') : '']]) if (x) { d.text(k, 340, d.y + 10, { size: 9, color: SOFT }).text(x, d.w - d.m, d.y + 10, { size: 10, align: 'right' }); d.y += 16; }
+  for (const [k, x] of [[L('Date'), day(v.at)], [L('Pay by'), v.due && day(v.due)], [L('For invoice'), v.root?.no], [L('For debit note'), v.ref !== v.root && v.ref?.no], [L('Period'), `${day(v.since)} – ${day(v.until)}`], [L('Status'), v.status === 'paid' && owed ? L('Paid') : '']]) if (x) { d.text(k, 340, d.y + 10, { size: 9, color: SOFT }).text(x, d.w - d.m, d.y + 10, { size: 10, align: 'right' }); d.y += 16; }
   d.y = Math.max(d.y, y2) + 14;
   if (v.lines[0]?.item === 'a') d.table([{ label: L('Reason'), w: 8, get: (l) => l.product }, { label: L('Amount ({0})', v.currency), w: 2.4, align: 'right', get: (l) => cash(l.amount) }], v.lines, { size: 9.5 });
   else if (con) d.table([{ label: L('Date'), w: 2, get: (l) => day(l.at) }, { label: L('Invoice or ticket'), w: 3.4, get: (l) => l.ticket_no }, { label: L('Details'), w: 4, get: (l) => l.product || '–' }, { label: 'Net (kg)', w: 1.9, align: 'right', get: (l) => kg(l.net) }, { label: L('Amount ({0})', v.currency), w: 2.4, align: 'right', get: (l) => cash(l.amount) }, { label: L('Tax'), w: 1.8, align: 'right', get: (l) => cash(l.tax) }], v.lines, { size: 8.5 });
@@ -65,9 +66,9 @@ function invoice(v, c, lang) {
   d.y += 12; const x = d.w - d.m;
   for (const [k, a] of [...(v.net ? [[L('Net weight'), `${kg(v.net)} kg`]] : []), [L('Subtotal'), cash(v.subtotal, v.currency)], ...(v.tax_rate ? [[`${v.tax_name || L('Tax')} ${v.tax_rate}%`, cash(v.tax, v.currency)]] : [])]) { d.text(k, 340, d.y + 10, { size: 10, color: SOFT }).text(a, x, d.y + 10, { size: 10, align: 'right' }); d.y += 17; }
   d.rect(330, d.y + 2, x - 330, 28, '#e3ebff').text(L('Total'), 340, d.y + 21, { size: 12, bold: true }).text(cash(v.total, v.currency), x - 10, d.y + 21, { size: 14, bold: true, align: 'right' }); d.y += 46;
-  if (v.credited) { d.text(L('Credited'), 340, d.y - 4, { size: 10, color: SOFT }).text(`-${cash(v.credited, v.currency)}`, x - 10, d.y - 4, { size: 10, align: 'right' }).text(L('Balance'), 340, d.y + 12, { size: 10, bold: true }).text(cash(v.total - v.credited, v.currency), x - 10, d.y + 12, { size: 10, bold: true, align: 'right' }); d.y += 28; }
+  if (v.credited) { d.text(v.refunded >= v.credited ? L('Refunded') : v.refunded ? L('Credited and refunded') : L('Credited'), 340, d.y - 4, { size: 10, color: SOFT }).text(`-${cash(v.credited, v.currency)}`, x - 10, d.y - 4, { size: 10, align: 'right' }).text(v.status === 'paid' && owed ? L('After adjustments') : L('Balance'), 340, d.y + 12, { size: 10, bold: true }).text(cash(v.total - v.credited, v.currency), x - 10, d.y + 12, { size: 10, bold: true, align: 'right' }); d.y += 28; }
   if (v.notes && v.lines[0]?.item !== 'a') d.para(v.notes, d.m, d.w - 2 * d.m, { size: 9.5 });
-  if (sale && !v.doc && c.bank) { d.y += 6; d.para(L('Payment details'), d.m, 400, { size: 9, color: SOFT }); d.para(c.bank, d.m, d.w - 2 * d.m, { size: 9.5 }); }
+  if (sale && owed && c.bank) { d.y += 6; d.para(L('Payment details'), d.m, 400, { size: 9, color: SOFT }); d.para(c.bank, d.m, d.w - 2 * d.m, { size: 9.5 }); }
   if (mi) { // salinan bercetak e-invois: kod QR menuju halaman pengesahan LHDN
     if (d.y > d.h - 150) d.add();
     d.y += 10; const g = qr(mi), s = 88, u = s / g.length, y = d.y;

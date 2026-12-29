@@ -201,6 +201,6 @@ const moreLog = (d, listed) => ({
   scale: () => [d.add ? L('Weighbridge added: {0}', d.name) : L('Weighbridge updated: {0}', d.name), d.io ? L('Lights and barrier') : '', d.key ? L('New link made') : ''],
   barrier: () => [L('Barrier opened: {0}', d.name)], api_key: () => [d.remove ? L('API key removed: {0}', d.name) : L('API key added: {0}', d.name)],
   price: () => [listed(L('Price added: {0}', d.name), L('Price updated: {0}', d.name), L('Price deleted: {0}', d.name)), cash(d.price)],
-  invoice: () => [{ issued: L('Invoice issued: {0}', d.name), paid: L('Invoice paid: {0}', d.name), unpaid: L('Marked unpaid: {0}', d.name), void: L('Voided: {0}', d.name), credit: L('Credit note {0} for {1}', d.name, d.of), combined: L('Combined invoice issued: {0}', d.name) }[d.act], d.total != null ? cash(d.total) : '', d.reason],
+  invoice: () => [{ issued: L('Invoice issued: {0}', d.name), paid: L('Invoice paid: {0}', d.name), unpaid: L('Marked unpaid: {0}', d.name), void: L('Voided: {0}', d.name), credit: L('Credit note {0} for {1}', d.name, d.of), debit: L('Debit note {0} for {1}', d.name, d.of), refund: L('Refund note {0} for {1}', d.name, d.of), combined: L('Combined invoice issued: {0}', d.name) }[d.act], d.total != null ? cash(d.total) : '', d.reason],
   send: () => [L('Emailed: {0}', d.name || L('Weighing slip')), d.to],
 });

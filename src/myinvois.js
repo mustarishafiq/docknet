@@ -1,5 +1,5 @@
 'use strict';
-// Menghantar invois, nota kredit, self-billed dan invois gabungan ke MyInvois LHDN: UBL JSON versi 1.0. Rujukan: sdk.myinvois.hasil.gov.my
+// Menghantar invois, nota kredit, nota debit, nota bayaran balik, self-billed dan invois gabungan ke MyInvois LHDN: UBL JSON versi 1.0. Rujukan: sdk.myinvois.hasil.gov.my
 const crypto = require('node:crypto');
 const { call, reason } = require('./web');
 const HOSTS = { test: ['https://preprod-api.myinvois.hasil.gov.my', 'https://preprod.myinvois.hasil.gov.my'], live: ['https://api.myinvois.hasil.gov.my', 'https://myinvois.hasil.gov.my'] };
@@ -14,8 +14,9 @@ const linkOf = (v) => (v.mi_uuid && v.mi_long && HOSTS[v.mi_env] ? `${HOSTS[v.mi
 const us = (c) => ({ name: c.company, tin: c.coTin, id_type: 'BRN', id_no: c.coBrn, sst: c.coSst, address: c.address, city: c.coCity, postcode: c.coPost, state: c.coState, country: 'MYS', phone: c.phone, email: c.email, msic: c.coMsic, activity: c.coActivity });
 // Pembeli atau pembekal dalam invois gabungan, mengikut garis panduan LHDN
 const PUBLIC = { name: 'General Public', tin: 'EI00000000010', id_type: 'BRN', id_no: 'NA', address: 'NA', city: '', postcode: '', state: '17', country: 'MYS', phone: 'NA', email: 'NA' };
-const isPublic = (v) => v.doc === 'con' || !!v.combo || v.ref?.doc === 'con';
-const target = (v) => (v.doc === 'cn' ? v.combo || v.ref : null); // dokumen LHDN yang dikredit
+const isPublic = (v) => v.doc === 'con' || !!v.combo || v.root?.doc === 'con';
+const KIND = { cn: '2', dn: '3', rn: '4' }; // angka kedua kod jenis LHDN; yang lain 1 (invois)
+const target = (v) => (KIND[v.doc] ? v.combo || v.root : null); // invois di LHDN yang diubah oleh nota ini
 // Medan yang masih kosong atau tidak sah, supaya skrin boleh tunjuk apa yang perlu dilengkapkan.
 function gaps(p, own) {
   const my = (p.country || 'MYS') === 'MYS', ph = phoneOf(p.phone, my), out = [];
@@ -66,7 +67,7 @@ function build(v, other, c, at) {
   return {
     _D: 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2', _A: 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2', _B: 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2',
     Invoice: [{
-      ID: V(v.no), IssueDate: V(iso.slice(0, 10)), IssueTime: V(iso.slice(11, 19) + 'Z'), InvoiceTypeCode: V((self ? '1' : '0') + (v.doc === 'cn' ? '2' : '1'), { listVersionID: '1.0' }), DocumentCurrencyCode: V('MYR'), TaxCurrencyCode: V('MYR'),
+      ID: V(v.no), IssueDate: V(iso.slice(0, 10)), IssueTime: V(iso.slice(11, 19) + 'Z'), InvoiceTypeCode: V((self ? '1' : '0') + (KIND[v.doc] || '1'), { listVersionID: '1.0' }), DocumentCurrencyCode: V('MYR'), TaxCurrencyCode: V('MYR'),
       InvoicePeriod: [{ StartDate: V(day(v.since)), EndDate: V(day(v.until)) }],
       ...(to ? { BillingReference: [{ InvoiceDocumentReference: [{ ID: V(to.no), UUID: V(to.mi_uuid) }] }] } : {}),
       AccountingSupplierParty: [{ Party: seller }], AccountingCustomerParty: [{ Party: buyer }],
