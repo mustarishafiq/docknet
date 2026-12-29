@@ -13,8 +13,6 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 - Tickets, printed slips, CSV and a daily summary, in English and Malay
 - Works without internet, on the PC next to the weighbridge
 
-> New: it has been tested with a simulator, not yet with a real indicator. Compare the weights before you rely on it.
-
 | Containers | Yard |
 |---|---|
 | ![Weighing a container lorry, with the net weight of the goods](docs/images/trailer.webp) | ![Containers and a chassis in the yard, each with its weight](docs/images/yard.webp) |

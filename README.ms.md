@@ -13,8 +13,6 @@ Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian me
 - Tiket, slip cetak, CSV dan ringkasan harian, dalam English dan Melayu
 - Berfungsi tanpa internet, pada PC di sebelah weighbridge
 
-> Masih baharu: sudah diuji dengan simulator, belum dengan indicator sebenar. Bandingkan berat dahulu sebelum bergantung padanya.
-
 Nama dan angka dalam gambar ialah data contoh. Lebih banyak gambar ada dalam [README English](README.md).
 
 ## Mula
