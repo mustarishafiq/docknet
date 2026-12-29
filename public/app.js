@@ -233,7 +233,7 @@ async function go(p) {
     if (main.childElementCount) { const a = anim(main, [{ opacity: 1 }, { opacity: 0, transform: 'translateY(-8px)' }], 130, { easing: IN, fill: 'forwards' }); await a.finished.catch(() => {}); a.cancel(); if (my !== turn) return; }
     $('#app').classList.toggle('w', p === 'weigh');
     if (p !== 'weigh') $('#panel').innerHTML = '';
-    main.innerHTML = SKEL; scrollTo(0, 0);
+    main.innerHTML = SKEL; $('#tip')?.remove(); scrollTo(0, 0);
   }
   main.classList.toggle('enter', !same);
   try { await ({ weigh: weighPage, yard: yardPage, drivers: driversPage, summary: summaryPage, records: recordsPage, lists: listsPage, settings: settingsPage })[p](); } catch (e) { toast(e.message, true); }
