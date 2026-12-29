@@ -1,6 +1,8 @@
 'use strict';
 // Slip, invois dan laporan dalam PDF. Dibuat di server supaya boleh dilampirkan pada emel tanpa browser.
 const { Pdf } = require('./pdf');
+const qr = require('./qr');
+const { linkOf } = require('./myinvois');
 const I18N = require('../public/lang');
 const INK = '#14213a', SOFT = '#556078', BLUE = '#1b4fd8';
 const kg = (n) => (n == null ? '–' : Number(n).toLocaleString('en-MY', { maximumFractionDigits: 3 }));
@@ -46,12 +48,14 @@ function slip(t, c, lang, order) {
   return d.end();
 }
 function invoice(v, c, lang) {
-  const { L, TR, day } = tools(lang), d = new Pdf('a4', 40), sale = v.type === 'dispatch';
+  const { L, TR, day, time } = tools(lang), d = new Pdf('a4', 40), sale = v.type === 'dispatch';
   letterhead(d, c, sale ? L('INVOICE') : L('SUPPLIER STATEMENT'), v.no, v.status === 'void' ? L('VOID') : '');
   const top = d.y; d.text(sale ? L('Bill to') : L('Supplier'), d.m, d.y + 10, { size: 9, color: SOFT }); d.y += 15;
   d.para(v.party, d.m, 260, { size: 12, bold: true }); if (v.address) d.para(v.address, d.m, 260, { size: 9.5 });
+  const mi = sale && v.mi_status === 'valid' && linkOf(v), ID = { BRN: L('Reg. no.'), NRIC: L('IC no.'), PASSPORT: 'Passport', ARMY: L('Army no.') };
+  if (mi) d.para([`TIN: ${v.contact.tin}`, `${ID[v.contact.id_type] || ID.BRN}: ${v.contact.id_no}`, v.contact.sst && `SST: ${v.contact.sst}`].filter(Boolean).join('   '), d.m, 280, { size: 8.5, color: SOFT });
   const y2 = d.y; d.y = top;
-  for (const [k, x] of [[L('Date'), day(v.at)], [L('Due'), v.due && day(v.due)], [L('Period'), `${day(v.since)} – ${day(v.until)}`], [L('Status'), v.status === 'paid' ? L('Paid') : '']]) if (x) { d.text(k, 340, d.y + 10, { size: 9, color: SOFT }).text(x, d.w - d.m, d.y + 10, { size: 10, align: 'right' }); d.y += 16; }
+  for (const [k, x] of [[L('Date'), day(v.at)], [L('Pay by'), v.due && day(v.due)], [L('Period'), `${day(v.since)} – ${day(v.until)}`], [L('Status'), v.status === 'paid' ? L('Paid') : '']]) if (x) { d.text(k, 340, d.y + 10, { size: 9, color: SOFT }).text(x, d.w - d.m, d.y + 10, { size: 10, align: 'right' }); d.y += 16; }
   d.y = Math.max(d.y, y2) + 14;
   d.table([{ label: L('Date'), w: 2.2, get: (l) => day(l.at) }, { label: L('Ticket'), w: 3.2, get: (l) => l.ticket_no }, { label: L('Plate'), w: 2, get: (l) => l.plate }, { label: L('Product'), w: 3.4, get: (l) => [l.product || '–', l.unit].filter(Boolean).join(', ') }, { label: 'Net (kg)', w: 1.9, align: 'right', get: (l) => kg(l.net) }, { label: L('{0} per tonne', v.currency), w: 2.2, align: 'right', get: (l) => cash(l.price) }, { label: L('Amount ({0})', v.currency), w: 2.4, align: 'right', get: (l) => cash(l.amount) }], v.lines, { size: 8.5 });
   if (d.y > d.h - 190) d.add();
@@ -60,6 +64,14 @@ function invoice(v, c, lang) {
   d.rect(330, d.y + 2, x - 330, 28, '#e3ebff').text(L('Total'), 340, d.y + 21, { size: 12, bold: true }).text(cash(v.total, v.currency), x - 10, d.y + 21, { size: 14, bold: true, align: 'right' }); d.y += 46;
   if (v.notes) d.para(v.notes, d.m, d.w - 2 * d.m, { size: 9.5 });
   if (sale && c.bank) { d.y += 6; d.para(L('Payment details'), d.m, 400, { size: 9, color: SOFT }); d.para(c.bank, d.m, d.w - 2 * d.m, { size: 9.5 }); }
+  if (mi) { // salinan bercetak e-invois: kod QR menuju halaman pengesahan LHDN
+    if (d.y > d.h - 150) d.add();
+    d.y += 10; const g = qr(mi), s = 88, u = s / g.length, y = d.y;
+    g.forEach((row, r) => { for (let i = 0; i < row.length; i++) if (row[i]) { let k = i; while (row[k + 1]) k++; d.rect(d.m + i * u, y + r * u, (k - i + 1) * u, u + 0.05, '#000000'); i = k; } });
+    d.text(v.mi_env === 'live' ? L('Validated by LHDN MyInvois') : L('MyInvois test. Not a real e-invoice.'), d.m + s + 14, y + 14, { size: 11, bold: true, color: v.mi_env === 'live' ? INK : '#b3261e' });
+    [`${L('e-Invoice ID')}: ${v.mi_uuid}`, `${L('Validated')}: ${time(v.mi_valid_at)}`, [`${L('Our TIN')}: ${c.coTin}`, `${L('Reg. no.')}: ${c.coBrn}`, c.coSst && `SST: ${c.coSst}`].filter(Boolean).join('   '), L('Scan the code to check this invoice with LHDN.')].forEach((l, i) => d.text(l, d.m + s + 14, y + 32 + i * 14, { size: 9, color: SOFT }));
+    d.y = y + s + 8;
+  }
   return d.end((i, n) => `${v.no}   ${L('Page {0} of {1}', i, n)}`);
 }
 function report(rows, { from, to, scale }, c, lang) {

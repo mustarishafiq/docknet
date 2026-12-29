@@ -17,10 +17,12 @@ const DEFAULTS = {
   regNo: '', phone: '', email: '', bank: '', currency: 'RM', taxName: '', taxRate: 0, dueDays: 30,
   photoDays: 365, plateUrl: '', plateToken: '',
   smtpHost: '', smtpPort: 587, smtpUser: '', smtpPass: '', mailFrom: '', mailSlips: false, reportTo: '', reportTime: '18:00', reportLang: 'en',
-  hookUrl: '', hookSecret: '', cloud: 'off', cloudFolder: '', cloudUrl: '', cloudBucket: '', cloudRegion: '', cloudPath: '', cloudUser: '', cloudPass: '', backupPass: '',
+  hookUrl: '', hookSecret: '', cloud: 'off', cloudFolder: '', cloudUrl: '', cloudBucket: '', cloudRegion: '', cloudPath: '', cloudUser: '', cloudPass: '', backupPass: '', cloudPhotos: false,
+  hubRole: 'off', hubUrl: '', hubKey: '', hubLists: false,
+  mi: 'off', miId: '', miSecret: '', miAuto: false, miTaxType: '01', miClass: '022', coTin: '', coBrn: '', coSst: '', coMsic: '', coActivity: '', coCity: '', coPost: '', coState: '',
 };
 // Kata laluan dan token: disimpan di server sahaja. Tidak dihantar ke browser dan tidak ditulis dalam sejarah.
-const SECRETS = ['plateToken', 'smtpPass', 'hookSecret', 'cloudPass', 'backupPass'];
+const SECRETS = ['plateToken', 'smtpPass', 'hookSecret', 'cloudPass', 'backupPass', 'hubKey', 'miSecret'];
 const RULES = { withSim: true, tareLimit: DEFAULTS.tareLimit, limits: {}, overAdmin: false, slotMinutes: 30, slotMax: 4, hook: '', mailSlips: false };
 
 const NO_SIM = "AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'";
@@ -101,6 +103,7 @@ class Store {
     try { const r = fn(); this.db.exec('COMMIT'); return r; } catch (e) { this.db.exec('ROLLBACK'); throw e; }
   }
 
+  ownId() { let id = this.kv('ownId'); if (!id) this.setKv('ownId', id = crypto.randomBytes(3).toString('hex')); return id; }
   kv(k) { const r = this.get('SELECT v FROM kv WHERE k=?', k); return r ? JSON.parse(r.v) : null; }
   setKv(k, v) { this.run('INSERT INTO kv VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v', k, JSON.stringify(v)); }
   config() { const c = { ...DEFAULTS, ...this.kv('config') }; if (c.company === 'Syarikat Anda') c.company = DEFAULTS.company; if (c.system === 'Neraca') c.system = DEFAULTS.system; return c; } // nama asal versi lama
@@ -473,5 +476,5 @@ class Store {
     return { count: list.length, at: last ? fs.statSync(path.join(dir, last)).mtimeMs : null, folder: path.resolve(dir) };
   }
 }
-Object.assign(Store.prototype, require('./lists')(AppError), require('./ops')(AppError, DEFAULTS), require('./office')(AppError));
+Object.assign(Store.prototype, require('./lists')(AppError), require('./ops')(AppError, DEFAULTS), require('./office')(AppError), require('./sites')(AppError));
 module.exports = { Store, AppError, DEFAULTS, SECRETS, RULES };

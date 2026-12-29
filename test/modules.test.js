@@ -233,8 +233,30 @@ test('rahsia, API, webhook, emel, PDF dan backup luar', { timeout: 50000 }, asyn
   isPdf(await admin(`pdf-invoice?id=${inv.body.id}`, null, 'raw')); assert.equal((await op('send', { kind: 'invoice', id: inv.body.id, to: 'a@b.co' })).status, 400); assert.equal((await op('pdf-invoice?id=1')).status, 403);
   assert.equal((await op('send', { kind: 'slip', id: 1, to: 'a@b.co' })).status, 200);
   // Backup dihantar, disulitkan dan boleh dipulihkan
-  assert.equal((await admin('backup', {})).status, 200); const [url, z] = puts.at(-1); assert.match(url, /^\/dn\/docknet-\d{8}\.db\.gz\.enc$/);
+  assert.equal((await admin('backup', {})).status, 200); const [url, z] = puts.at(-1); assert.match(url, /^\/dn\/docknet-[0-9a-f]{6}-\d{8}\.db\.gz\.enc$/);
   fs.writeFileSync(path.join(dir, 'x.db'), unpack(z, 'pw-backup')); const db = new DatabaseSync(path.join(dir, 'x.db')); assert.equal(db.prepare('SELECT net FROM tickets').get().net, 18000); db.close();
   // Tukar alamat servis: kata laluan lama tidak ikut
   await admin('config', { cloudUrl: 'http://10.9.9.9', hookUrl: '' }); assert.deepEqual([app.store.config().cloudPass, app.store.config().hookSecret, app.store.config().backupPass], ['', '', 'pw-backup']);
+});
+
+test('invois kedua masih nampak muatan baharu, dan muatan lama tidak dikira dua kali', (t) => {
+  const s = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'wbi-'))); t.after(() => { s.db.close(); fs.rmSync(s.dir, { recursive: true, force: true }); });
+  const O2 = { name: 'Ali', username: 'ali', role: 'admin' }, w = (value) => ({ value, source: 'serial', scale: 1 }), f = { type: 'dispatch', party: 'Bina Jaya', from: Date.now() - 1e6, to: Date.now() + 1e6 };
+  const load = (plate) => s.weighOut(s.weighIn({ vehicle: 'lori', type: 'dispatch', plate, party: 'Bina Jaya', product: 'Pasir', driver: '', do_no: '', remarks: '' }, w(12000), O2).id, { do_no: '', remarks: '', driver: '' }, w(30000), O2).id;
+  s.savePrice({ type: 'dispatch', product: 'Pasir', party: '', price: 30, since: 0 }, O2); const issue = () => s.issue({ ...f, due: null, notes: '', tax_name: '', tax_rate: 0, currency: 'RM' }, O2);
+  load('WAB1'); issue(); const b = load('WAB2'), c = load('WAB3'); assert.deepEqual(s.billable(f).map((r) => r.ticket_id), [b, c]); assert.equal(issue().lines.length, 2); assert.equal(s.billable(f).length, 0);
+});
+
+test('dua DockNet dalam satu folder backup tidak menimpa salinan masing-masing', (t) => {
+  const { trim, nameOf } = require('../src/cloud'), to = fs.mkdtempSync(path.join(os.tmpdir(), 'wbd-')); t.after(() => fs.rmSync(to, { recursive: true, force: true }));
+  const c = { cloud: 'folder', cloudFolder: to }, days = Array.from({ length: 35 }, (_, i) => String(20260101 + i)); for (const id of ['aaaaaa', 'bbbbbb']) for (const d of days) fs.writeFileSync(path.join(to, nameOf(d, '', id)), id);
+  assert.equal(fs.readdirSync(to).length, 70); trim(c, 'aaaaaa'); const left = fs.readdirSync(to); assert.equal(left.filter((f) => f.includes('aaaaaa')).length, 30); assert.equal(left.filter((f) => f.includes('bbbbbb')).length, 35);
+  const a = new Store(fs.mkdtempSync(path.join(to, 'a-'))), b = new Store(fs.mkdtempSync(path.join(to, 'b-'))); assert.match(a.ownId(), /^[0-9a-f]{6}$/); assert.equal(a.ownId(), a.ownId()); assert.notEqual(a.ownId(), b.ownId()); a.db.close(); b.db.close();
+});
+test('dua backup serentak tidak berebut fail yang sama', { timeout: 30000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wbc-')), to = fs.mkdtempSync(path.join(os.tmpdir(), 'wbc-')), app = createApp({ dir }); await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  t.after(() => { app.close(); for (const d of [dir, to]) fs.rmSync(d, { recursive: true, force: true }); });
+  let ck = ''; const api = async (u, body) => { const r = await fetch(`http://127.0.0.1:${app.server.address().port}/api/${u}`, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie: ck }, body: JSON.stringify(body) }); ck = r.headers.get('set-cookie')?.split(';')[0] || ck; return r.status; };
+  await api('setup', { username: 'mira', name: 'Mira', password: 'rahsia123' }); assert.equal(await api('config', { cloud: 'folder', cloudFolder: to }), 200);
+  assert.deepEqual(await Promise.all(Array.from({ length: 6 }, () => api('backup', {}))), Array(6).fill(200)); assert.deepEqual(fs.readdirSync(to).filter((f) => f.endsWith('.part')), []); assert.ok(fs.readdirSync(to).some((f) => /\.db\.gz$/.test(f)));
 });

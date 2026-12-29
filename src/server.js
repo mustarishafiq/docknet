@@ -4,7 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Store, AppError, DEFAULTS } = require('./db');
 const { Scale } = require('./scale');
-const { pack, put, nameOf } = require('./cloud');
+const { pack, put, trim, nameOf } = require('./cloud');
+const makePhotos = require('./photos');
+const makeHub = require('./hub');
+const { makeMi, isTin, ID_OK } = require('./myinvois');
 const { runJob } = require('./send');
 const { reason } = require('./web');
 const { autodetect, serialListener } = require('./autodetect');
@@ -56,7 +59,7 @@ function validateSignal(c) {
   return out;
 }
 
-function createApp({ dir }) {
+function createApp({ dir, miHosts }) {
   const store = new Store(dir);
   let config = store.config(), detecting = false, closed = false;
   const units = new Map(), clients = new Set(), exposed = !['127.0.0.1', 'localhost', '::1'].includes(process.env.HOST || '127.0.0.1');
@@ -89,11 +92,14 @@ function createApp({ dir }) {
 
   // Backup setiap hari pada PC ini, kemudian salinannya ke lokasi lain.
   const day = () => new Date().toLocaleDateString('sv-SE').replace(/-/g, '');
-  async function cloudBackup(now) {
+  // Satu salinan pada satu masa: salinan automatik dan butang Backup menulis fail yang sama.
+  let copying = Promise.resolve();
+  const cloudBackup = (now) => { const p = copying.then(() => copyOut(now)); copying = p.catch(() => {}); return p; };
+  async function copyOut(now) {
     if (config.cloud === 'off') { if (now) throw new Error('Choose a backup location first'); return null; }
     const last = store.kv('cloud') || {}, c = config; if (!now && last.day === day()) return last;
     try {
-      const data = await pack(fs.readFileSync(store.backup(now)), c.backupPass); await put(c, nameOf(day(), c.backupPass), data);
+      const data = await pack(fs.readFileSync(store.backup(now)), c.backupPass); await put(c, nameOf(day(), c.backupPass, store.ownId()), data); trim(c, store.ownId());
       if (closed) return null;
       const ok = { day: day(), at: Date.now(), size: data.length }; store.setKv('cloud', ok); return ok;
     } catch (e) { if (!closed) store.setKv('cloud', { ...last, error: reason(e), error_at: Date.now() }); throw e; }
@@ -101,6 +107,9 @@ function createApp({ dir }) {
   const backup = () => { try { store.backup(); store.prunePhotos(config.photoDays); store.pruneJobs(); } catch (e) { console.error('Backup failed:', e.message); } cloudBackup().catch((e) => console.error('Cloud backup failed:', reason(e))); };
   backup();
   const backupTimer = setInterval(backup, 3600e3);
+  const photos = makePhotos({ store, cfg: () => config, closed: () => closed }), photoTimer = setInterval(() => photos.copy().catch((e) => console.error('Pictures:', e.message)), 60e3); setTimeout(() => { if (!closed) photos.copy(); }, 5000).unref();
+  const hub = makeHub({ store, units, cfg: () => config, closed: () => closed }), hubTimer = setInterval(hub.tick, 1000);
+  const mi = makeMi({ store, cfg: () => config, closed: () => closed, AppError, hosts: miHosts }), miTimer = setInterval(mi.tick, 1000);
   // Laporan harian, dan kerja emel atau webhook yang menunggu.
   let working = false;
   const work = setInterval(async () => {
@@ -165,11 +174,11 @@ function createApp({ dir }) {
   // Nama pesanan dan weighbridge bagi satu tiket, serta beza daripada berat pada DO.
   const ticketExtra = (id) => { const t = store.ticket(id), name = (n) => { const s = store.get('SELECT name,site FROM scales WHERE id=?', n); return s ? [s.name, s.site].filter(Boolean).join(', ') : ''; }, one = store.get('SELECT COUNT(*) n FROM scales').n < 2;
     return { order_no: t.order_id ? store.get('SELECT no FROM orders WHERE id=?', t.order_id)?.no ?? '' : '', in_scale_name: one ? '' : name(t.in_scale), out_scale_name: one || !t.out_scale ? '' : name(t.out_scale), do_limit: config.doLimit, contact: store.get('SELECT phone,email FROM parties WHERE name=?', t.party) || {} }; };
-  const more = moreRoutes({ store, units, unit, sync, cloudBackup, text, nameText, plateText, need, numberIn, dayStart, get config() { return config; } });
+  const more = moreRoutes({ store, units, photos, hub, mi, unit, sync, cloudBackup, text, nameText, plateText, need, numberIn, dayStart, get config() { return config; } });
 
   const routes = {
     ...more.routes,
-    'GET /api/me': { open: true, fn: ({ user }) => ({ user: user || null, setup: !store.get('SELECT 1 FROM users'), company: config.company, system: config.system, currency: config.currency, ...(user ? { do_limit: config.doLimit, mods: { queue: config.modQueue, orders: config.modOrders, invoices: config.modInvoices }, scales: store.scales().map((s) => ({ id: s.id, name: s.name, site: s.site, barrier: !!s.io.open, reads: !!config.plateUrl && s.cameras.some((c) => c.plate) })), mail: !!config.smtpHost && !!config.mailFrom } : {}) }) },
+    'GET /api/me': { open: true, fn: ({ user }) => ({ user: user || null, setup: !store.get('SELECT 1 FROM users'), company: config.company, system: config.system, currency: config.currency, ...(user ? { do_limit: config.doLimit, mods: { mi: config.mi, sites: config.hubRole === 'head', queue: config.modQueue, orders: config.modOrders, invoices: config.modInvoices }, scales: store.scales().map((s) => ({ id: s.id, name: s.name, site: s.site, barrier: !!s.io.open, reads: !!config.plateUrl && s.cameras.some((c) => c.plate) })), mail: !!config.smtpHost && !!config.mailFrom } : {}) }) },
     'POST /api/setup': { open: true, fn: ({ body, res }) => {
       if (store.get('SELECT 1 FROM users')) throw new AppError(403, 'done', 'Setup is already done');
       const f = { ...userFields(body), role: 'admin' };
@@ -268,7 +277,7 @@ function createApp({ dir }) {
       return store.editTicket(numberIn(body.id, 1, 1e12, 'Ticket', true), f, user);
     } },
     // light=1: tanpa sejarah berat, untuk borang timbang
-    'GET /api/lists': { fn: ({ q }) => ({ limit: config.tareLimit, max: store.rules.limits, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party'), product: store.names('product'), apart: store.apart() }) },
+    'GET /api/lists': { fn: ({ q, user }) => ({ limit: config.tareLimit, max: store.rules.limits, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party').map((p) => (user.role === 'admin' ? p : { ...p, tin: undefined, id_type: undefined, id_no: undefined, sst: undefined })), product: store.names('product'), apart: store.apart() }) },
     'POST /api/lorry': { admin: true, fn: ({ body, user }) => {
       const id = body.id ? numberIn(body.id, 1, 1e12, 'Lorry', true) : null;
       if (id && body.remove) return store.saveLorry({ id, remove: true }, user);
@@ -284,6 +293,11 @@ function createApp({ dir }) {
       if (f.id && body.remove) f.remove = true; else if (f.id && body.active != null) f.active = !!body.active;
       else { f.name = nameText(body.name); need(f.name.length >= 2, 'Enter a name'); }
       if (f.name && body.kind === 'party' && body.phone !== undefined) f.contact = { address: text(body.address, 240), phone: text(body.phone, 40), email: text(body.email, 120) };
+      if (f.contact && body.tin !== undefined) {
+        const up = (s, n) => text(s, n).toUpperCase().replace(/\s+/g, ''), x = Object.assign(f.contact, { tin: up(body.tin, 20), id_type: (ID_OK[body.id_type] && body.id_type) || 'BRN', id_no: up(body.id_no, 24), sst: up(body.sst, 35), city: text(body.city, 50), postcode: text(body.postcode, 10), state: /^(0[1-9]|1[0-6])$/.test(body.state) ? body.state : '', country: up(body.country, 3) || 'MYS' });
+        if (x.id_type !== 'PASSPORT' && x.id_type !== 'ARMY') x.id_no = x.id_type === 'NRIC' ? x.id_no.replace(/-/g, '') : x.id_no;
+        need(!x.tin || isTin(x.tin), 'The TIN is not valid. Example: C2584563200'); need(!x.id_no || ID_OK[x.id_type].test(x.id_no), 'The registration or IC number is not valid'); need(/^[A-Z]{3}$/.test(x.country), 'Use the 3-letter country code, for example MYS'); if (x.country !== 'MYS') x.state = '';
+      }
       return store.saveName(body.kind, f, user);
     } },
     'POST /api/keep-both': { admin: true, fn: ({ body }) => {
@@ -303,7 +317,8 @@ function createApp({ dir }) {
       if (signal?.source === 'serial') need(![...units.values()].some((x) => x !== u && x.config.source === 'serial' && x.config.serialPath.toLowerCase() === signal.serialPath.toLowerCase()), 'Another weighbridge already uses this serial port');
       const c = { ...config, ...given };
       const next = wide ? { company: text(c.company, 120) || DEFAULTS.company, system: text(c.system, 40) || DEFAULTS.system, address: text(c.address, 240), tareLimit: numberIn(c.tareLimit, 10, 20000, 'Empty weight difference'), ...more.general(c, given, config) } : null;
-      if (next) { store.tx(() => { store.setKv('config', next); store.audit(user.username, 'config', null, { changes: more.mask(store.changes(config, next)) }); }); config = store.config(); }
+      const before = config;
+      if (next) { store.tx(() => { store.setKv('config', next); store.audit(user.username, 'config', null, { changes: more.mask(store.changes(config, next)) }); }); config = store.config(); more.changed(config, before); }
       if (signal) store.saveScale(u.id, { config: signal }, user);
       sync();
       return { ok: true };
@@ -370,6 +385,10 @@ function createApp({ dir }) {
     // Jenis urusan lori kontena direkod pada setiap kontena
     sendCsv(q, res, 'weighbridge.csv', cols, rows.map((r) => ({ ...r, order_no: nos.get(r.order_id) ?? null, in_name: names.get(r.in_scale) ?? null, out_name: names.get(r.out_scale) ?? null, ...(r.vehicle === 'container' ? { type: '' } : {}) })));
   }
+  function sitesCsv(q, res) {
+    sendCsv(q, res, 'sites.csv', [['Site', 'site'], ['Ticket no.', 'ticket_no'], ['Status', 'status'], ['Vehicle', 'vehicle'], ['Purpose', 'type'], ['Plate', 'plate'], ['Customer/Supplier', 'party'], ['Product', 'product'], ['Driver', 'driver'], ['DO no.', 'do_no'], ['Order', 'order_no'], ['Time in', 'in_at'], ['Weight in (kg)', 'in_weight'], ['Source in', 'in_source'], ['Operator in', 'in_by'], ['Time out', 'out_at'], ['Weight out (kg)', 'out_weight'], ['Source out', 'out_source'], ['Operator out', 'out_by'],
+      ['Gross (kg)', 'gross'], ['Tare (kg)', 'tare'], ['Net (kg)', 'net'], ['Notes', 'remarks'], ['Weight on the DO (kg)', 'do_weight'], ['Weighbridge in', 'in_name'], ['Weighbridge out', 'out_name'], ['Void reason', 'void_reason']], store.siteTickets({ ...filter(q), site: more.siteId(q), limit: -1 }).rows.map((r) => (r.vehicle === 'container' ? { ...r, type: '' } : r)));
+  }
   function invoicesCsv(q, res) {
     const rows = store.all('SELECT i.no,i.type,i.status,i.party,i.at issued_at,i.due due_at,i.currency,i.tax_rate,i.tax,i.total,l.ticket_no,l.plate,l.unit,l.at line_at,l.product,l.net,l.price,l.amount FROM invoices i JOIN invoice_lines l ON l.invoice_id=i.id WHERE i.at>=? AND i.at<? ORDER BY i.id, l.rowid', dayStart(q.get('from')), dayStart(q.get('to'), 1));
     sendCsv(q, res, 'invoices.csv', [['Invoice no.', 'no'], ['Purpose', 'type'], ['Status', 'status'], ['Company', 'party'], ['Date', 'issued_at'], ['Due', 'due_at'], ['Ticket no.', 'ticket_no'], ['Plate', 'plate'], ['Container', 'unit'], ['Time out', 'line_at'], ['Product', 'product'], ['Net (kg)', 'net'], ['Price per tonne', 'price'], ['Amount', 'amount'], ['Tax %', 'tax_rate'], ['Invoice tax', 'tax'], ['Invoice total', 'total'], ['Currency', 'currency']], rows);
@@ -387,9 +406,9 @@ function createApp({ dir }) {
     res.end('\ufeff' + [cols.map((c) => L(c[0])).join(','), ...rows.map((r) => cols.map(([, k]) => cell(r[k], k)).join(','))].join('\r\n'));
   }
 
-  async function readBody(req, any) {
+  async function readBody(req, any, limit) {
     if (!any) need(/^application\/json/.test(req.headers['content-type'] || ''), 'JSON is required');
-    const parts = [], max = any ? 6 << 20 : 262144; let n = 0;
+    const parts = [], max = limit || (any ? 6 << 20 : 262144); let n = 0;
     for await (const c of req) { n += c.length; if (n > max) throw new AppError(413, 'big', 'Too much data'); parts.push(c); }
     if (any) return Buffer.concat(parts);
     let b; try { b = JSON.parse(Buffer.concat(parts).toString()); } catch { /* bawah */ }
@@ -415,6 +434,10 @@ function createApp({ dir }) {
         const out = more.api({ method: req.method, path: url.pathname.slice(8), q: url.searchParams, body: req.method === 'POST' ? await readBody(req) : null, key: /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1] });
         res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(out));
       }
+      if (url.pathname === '/api/hub' && req.method === 'POST') { // rekod daripada tapak lain: kunci diperiksa sebelum data dibaca
+        const site = more.siteOf(/^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1]), out = more.takeSite(site, await readBody(req, false, 8 << 20));
+        res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(out));
+      }
       if (url.pathname === '/api/display') { // skrin luar: kunci dalam alamat, baca sahaja
         const u = [...units.values()].find((x) => x.row.display_key === url.searchParams.get('key')); if (!u) throw new AppError(403, 'key', 'The key is not valid');
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -435,6 +458,7 @@ function createApp({ dir }) {
       }
       if (key === 'GET /api/export') return csv(url.searchParams, res);
       if (key === 'GET /api/export-boxes') return boxesCsv(url.searchParams, res);
+      if (key === 'GET /api/export-sites') { if (config.hubRole !== 'head') throw new AppError(404, 'not_found', 'Not found'); return sitesCsv(url.searchParams, res); }
       if (key === 'GET /api/export-invoices') { if (user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only'); return invoicesCsv(url.searchParams, res); }
       if (!route) throw new AppError(404, 'not_found', 'Not found');
       if (route.admin && user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only');
@@ -455,7 +479,7 @@ function createApp({ dir }) {
   const first = () => units.values().next().value;
   return { server, store, units, get reader() { return first().reader; }, get engine() { return first().engine; }, snapshot: () => first().snapshot(), name: () => config.system, close() {
     closed = true;
-    clearInterval(broadcast); clearInterval(backupTimer); clearInterval(work); for (const u of units.values()) u.close();
+    clearInterval(broadcast); clearInterval(backupTimer); clearInterval(work); clearInterval(photoTimer); clearInterval(hubTimer); clearInterval(miTimer); for (const u of units.values()) u.close();
     for (const c of clients) c.res.end();
     server.close(); server.closeAllConnections(); store.db.close();
   } };

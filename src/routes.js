@@ -8,10 +8,11 @@ const { grab, token } = require('./scale');
 const { relayOk, urlOk, reason } = require('./web');
 const { fromText } = require('./plate');
 const docs = require('./docs');
+const { isTin, ID_OK } = require('./myinvois');
 const send = require('./send');
 
 module.exports = (ctx) => {
-  const { store, units, text, nameText, plateText, need, numberIn, dayStart } = ctx, cfg = () => ctx.config;
+  const { store, units, photos, hub, mi, text, nameText, plateText, need, numberIn, dayStart } = ctx, cfg = () => ctx.config;
   const id = (v, what = 'Record') => numberIn(v, 1, 1e12, what, true);
   const oneOf = (v, list, label) => { need(list.includes(v), `${label} is not valid`); return v; };
   const isDay = (s) => { dayStart(s); return s; }, isTime = (s) => { need(/^([01]\d|2[0-3]):[0-5]\d$/.test(s), 'The time is not valid'); return s; };
@@ -42,6 +43,15 @@ module.exports = (ctx) => {
     return { type: kind(b.type), party: nameText(b.party), from, to };
   }
 
+  const siteId = (q) => (q.get('site') ? id(q.get('site'), 'Site') : null);
+  const head = () => { if (cfg().hubRole !== 'head') throw new AppError(409, 'not_head', 'This DockNet is not a head office'); };
+  const siteOf = (key) => { const s = cfg().hubRole === 'head' && store.siteByKey(key); if (cfg().hubRole !== 'head') throw new AppError(404, 'not_found', 'Not found'); if (!s) throw new AppError(401, 'key', 'The head office rejected the key'); return s; };
+  const takeSite = (site, body) => { store.hubTakeRows(site, body); return { hub: true, name: site.name, lists: hub.listsFor(text(body.lists, 64)) }; };
+  // Tukar peranan atau ibu pejabat: semua rekod dihantar dari awal.
+  function changed(c, old) {
+    if (c.hubRole === 'off') { if (old.hubRole !== 'off') store.hubOff(); } else if (['hubRole', 'hubUrl', 'hubKey'].some((k) => c[k] !== old[k])) { if (old.hubRole === 'site' && c.hubRole === 'head') store.hubOff(); store.hubAll(); }
+    mi.now(); hub.now(); if (['cloud', 'cloudPhotos', 'cloudFolder', 'cloudUrl', 'cloudBucket', 'cloudPath', 'cloudUser', 'cloudPass', 'backupPass'].some((k) => c[k] !== old[k])) { photos.reset(); photos.copy(true).catch(() => {}); }
+  }
   const routes = {
     // --- weighbridge, kamera, palang ---
     'POST /api/scale': { admin: true, fn: ({ body, user }) => {
@@ -109,17 +119,27 @@ module.exports = (ctx) => {
       need(f.product, 'Choose a product'); return store.savePrice(f, user);
     } },
     'GET /api/unbilled': { admin: true, fn: ({ q }) => { const f = invoiceFields(Object.fromEntries(q)); return f.party || q.get('list') ? store.billable(f) : store.unbilled(f); } },
-    'GET /api/invoices': { admin: true, fn: ({ q }) => store.invoices({ q: text(q.get('q')), status: ['issued', 'paid', 'void', 'late'].includes(q.get('status')) ? q.get('status') : '', type: ['receive', 'dispatch'].includes(q.get('type')) ? q.get('type') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
-    'GET /api/invoice': { admin: true, fn: ({ q }) => store.invoice(id(q.get('id'), 'Invoice')) },
-    'POST /api/invoice': { admin: true, fn: ({ body, user }) => {
+    'GET /api/invoices': { admin: true, fn: ({ q }) => store.invoices({ q: text(q.get('q')), status: ['issued', 'paid', 'void', 'late', 'mi_bad'].includes(q.get('status')) ? q.get('status') : '', type: ['receive', 'dispatch'].includes(q.get('type')) ? q.get('type') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
+    'GET /api/invoice': { admin: true, fn: ({ q }) => mi.view(store.invoice(id(q.get('id'), 'Invoice'))) },
+    'POST /api/invoice': { admin: true, fn: async ({ body, user }) => {
       if (body.id) {
         const act = oneOf(body.act, ['paid', 'unpaid', 'void'], 'Action'), why = text(body.reason, 200); need(act !== 'void' || why.length >= 5, 'Enter why it is voided');
-        return store.markInvoice(id(body.id, 'Invoice'), act, why, user);
+        const n = id(body.id, 'Invoice'); if (act === 'void') { need(store.invoice(n).status !== 'void', 'The invoice is already voided'); await mi.cancel(n, why, body.noted === true); }
+        return mi.view(store.markInvoice(n, act, why, user));
       }
       need(body.skip == null || (Array.isArray(body.skip) && body.skip.length <= 5000), 'The list is not valid');
       const c = cfg();
-      return store.issue({ ...invoiceFields(body), skip: (body.skip || []).map(String), due: body.due ? dayStart(body.due) : null, notes: text(body.notes, 400), tax_name: c.taxName, tax_rate: c.taxRate, currency: c.currency }, user);
+      const v = store.issue({ ...invoiceFields(body), skip: (body.skip || []).map(String), due: body.due ? dayStart(body.due) : null, notes: text(body.notes, 400), tax_name: c.taxName, tax_rate: c.taxRate, currency: c.currency }, user);
+      if (c.mi !== 'off' && c.miAuto && v.type === 'dispatch') { try { mi.queue(v, true); } catch (e) { console.error('MyInvois:', e.message); } }
+      return mi.view(store.invoice(v.id));
     } },
+
+    // --- MyInvois ---
+    'GET /api/mi': { admin: true, fn: () => mi.status() },
+    'POST /api/mi-send': { admin: true, fn: ({ body, user }) => { const v = store.invoice(id(body.id, 'Invoice')); mi.queue(v); store.audit(user.username, 'einvoice', null, { name: v.no, act: 'send' }); return mi.view(store.invoice(v.id)); } },
+    'POST /api/mi-check': { admin: true, fn: async ({ body }) => { const n = id(body.id, 'Invoice'); await mi.refresh(n); return mi.view(store.invoice(n)); } },
+    'POST /api/mi-test': { admin: true, fn: () => mi.test() },
+    'POST /api/mi-tin': { admin: true, fn: ({ body }) => { const up = (s, n) => text(s, n).toUpperCase().replace(/\s+/g, ''), k = oneOf(body.id_type || 'BRN', Object.keys(ID_OK), 'ID type'), no = up(body.id_no, 24); need(isTin(up(body.tin, 20)), 'The TIN is not valid. Example: C2584563200'); need(ID_OK[k].test(no), 'The registration or IC number is not valid'); return mi.tin(up(body.tin, 20), k, no); } },
 
     // --- PDF, emel ---
     'GET /api/pdf-slip': { fn: ({ q }) => { const { t, pdf: b } = send.slipOf(store, id(q.get('id'), 'Ticket'), cfg(), q.get('lang')); return pdf(`${t.ticket_no}.pdf`, b); } },
@@ -147,8 +167,28 @@ module.exports = (ctx) => {
       if (body.id) return store.dropKey(id(body.id), user);
       const name = text(body.name, 40); need(name.length >= 2, 'Enter a name'); return store.addKey(name, oneOf(body.scope, ['read', 'write'], 'Access'), user);
     } },
-    'GET /api/backup': { admin: true, fn: () => ({ cloud: store.kv('cloud'), local: store.backups() }) },
-    'POST /api/backup': { admin: true, fn: () => outside(() => ctx.cloudBackup(true), 'Backup') },
+    'GET /api/backup': { admin: true, fn: async () => ({ cloud: store.kv('cloud'), local: store.backups(), photos: await photos.status() }) },
+    'POST /api/backup': { admin: true, fn: () => outside(async () => { const r = await ctx.cloudBackup(true); photos.copy(true).catch((e) => console.error('Pictures:', e.message)); return r; }, 'Backup') },
+    'POST /api/photos-back': { admin: true, fn: async ({ user }) => {
+      need(cfg().cloud !== 'off', 'Choose a backup location first'); const s = await photos.status();
+      if (s.busy) throw new AppError(409, 'busy', 'Pictures are being copied now. Try again in a while.');
+      store.audit(user.username, 'photos', null, { count: s.missing }); photos.restore().catch((e) => console.error('Pictures:', e.message)); return { ok: true };
+    } },
+
+    // --- ibu pejabat dan tapak ---
+    'GET /api/hub': { admin: true, fn: () => ({ ...hub.status(), lists: !!store.kv('hub_lists') }) },
+    'POST /api/hub-again': { admin: true, fn: () => { need(cfg().hubRole === 'site', 'This DockNet is not connected to a head office'); store.hubAll(); hub.now(); return { ok: true }; } },
+    'GET /api/sites': { fn: ({ q }) => { head(); return store.sites(numberIn(q.get('days') || 14, 1, 90, 'Period', true), siteId(q)); } },
+    'GET /api/site-tickets': { fn: ({ q }) => { head(); return store.siteTickets({ q: text(q.get('q')), ...period(q), status: ['open', 'closed', 'void'].includes(q.get('status')) ? q.get('status') : '', site: siteId(q), offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }); } },
+    'GET /api/site-ticket': { fn: ({ q }) => { head(); return store.siteTicket(id(q.get('site'), 'Site'), id(q.get('id'), 'Ticket')); } },
+    'GET /api/site-boxes': { fn: ({ q }) => { head(); return store.siteBoxes(text(q.get('q')), siteId(q)); } },
+    'GET /api/site-invoices': { admin: true, fn: ({ q }) => { head(); return store.siteInvoices({ q: text(q.get('q')), status: ['issued', 'paid', 'void', 'late'].includes(q.get('status')) ? q.get('status') : '', site: siteId(q), offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }); } },
+    'POST /api/site': { admin: true, fn: ({ body, user }) => {
+      head(); const sid = body.id ? id(body.id, 'Site') : null;
+      if (sid && body.remove) return store.saveSite({ id: sid, remove: true }, user);
+      if (sid && body.renew) return store.saveSite({ id: sid, renew: true }, user);
+      const name = text(body.name, 40); need(name.length >= 2, 'Enter a name'); return store.saveSite({ id: sid, name }, user);
+    } },
 
     // --- untuk peranti: kunci dalam alamat, bukan log masuk ---
     'POST /api/plate-event': { open: true, anyBody: true, fn: ({ q, buffer }) => {
@@ -193,26 +233,32 @@ module.exports = (ctx) => {
   // Tetapan umum. Rahsia tidak pernah dipulangkan; hanya sama ada ia sudah diisi.
   function general(c, body, old) {
     const n = (k, lo, hi, label, int) => numberIn(c[k], lo, hi, label, int), t = (k, max) => text(c[k], max), limit = (k) => (c[k] === '' || c[k] == null ? 0 : numberIn(c[k], 0, 200000, 'Load limit'));
+    const up = (k, n) => t(k, n).toUpperCase().replace(/\s+/g, '');
     const multi = (k, max) => String(c[k] ?? '').split('\n').map((x) => text(x, 120)).join('\n').trim().slice(0, max);
     const out = {
       limitLori: limit('limitLori'), limitTank: limit('limitTank'), limitContainer: limit('limitContainer'), overAdmin: !!c.overAdmin, doLimit: n('doLimit', 0, 100, 'DO difference'),
       modQueue: !!c.modQueue, modOrders: !!c.modOrders, modInvoices: !!c.modInvoices, slotMinutes: n('slotMinutes', 5, 240, 'Slot length', true), slotMax: n('slotMax', 1, 200, 'Lorries in each slot', true), slotFrom: isTime(c.slotFrom), slotTo: isTime(c.slotTo),
       regNo: t('regNo', 120), phone: t('phone', 40), email: t('email', 120), bank: multi('bank', 400), currency: t('currency', 6) || 'RM', taxName: t('taxName', 20), taxRate: n('taxRate', 0, 100, 'Tax rate'), dueDays: n('dueDays', 0, 365, 'Payment days', true),
       photoDays: n('photoDays', 0, 3650, 'Days to keep pictures', true), plateUrl: t('plateUrl', 300), smtpHost: t('smtpHost', 200), smtpPort: n('smtpPort', 1, 65535, 'Port', true), smtpUser: t('smtpUser', 200), mailFrom: t('mailFrom', 200), mailSlips: !!c.mailSlips, reportTo: t('reportTo', 400), reportTime: isTime(c.reportTime), reportLang: c.reportLang === 'ms' ? 'ms' : 'en',
-      hookUrl: t('hookUrl', 500), cloud: oneOf(c.cloud, ['off', 'folder', 's3', 'webdav'], 'Backup location'), cloudFolder: t('cloudFolder', 400), cloudUrl: t('cloudUrl', 300), cloudBucket: t('cloudBucket', 100), cloudRegion: t('cloudRegion', 40), cloudPath: t('cloudPath', 200), cloudUser: t('cloudUser', 200),
+      hookUrl: t('hookUrl', 500), cloud: oneOf(c.cloud, ['off', 'folder', 's3', 'webdav'], 'Backup location'), cloudFolder: t('cloudFolder', 400), cloudUrl: t('cloudUrl', 300), cloudBucket: t('cloudBucket', 100), cloudRegion: t('cloudRegion', 40), cloudPath: t('cloudPath', 200), cloudUser: t('cloudUser', 200), cloudPhotos: !!c.cloudPhotos,
+      hubRole: oneOf(c.hubRole, ['off', 'site', 'head'], 'Role'), hubUrl: t('hubUrl', 300), hubLists: !!c.hubLists,
+      mi: oneOf(c.mi, ['off', 'test', 'live'], 'MyInvois'), miId: t('miId', 200), miAuto: !!c.miAuto, miTaxType: oneOf(c.miTaxType, ['01', '02'], 'Tax type'), miClass: t('miClass', 3) || '022', coTin: up('coTin', 20), coBrn: up('coBrn', 24), coSst: up('coSst', 35), coMsic: t('coMsic', 5), coActivity: t('coActivity', 200), coCity: t('coCity', 50), coPost: t('coPost', 5), coState: t('coState', 2),
     };
     need(out.slotTo > out.slotFrom, 'The closing time must be after the opening time');
-    for (const k of ['plateUrl', 'hookUrl', 'cloudUrl']) need(!out[k] || urlOk(out[k]), 'Enter an address starting with http:// or https://, without the username and password');
+    for (const k of ['plateUrl', 'hookUrl', 'cloudUrl', 'hubUrl']) need(!out[k] || urlOk(out[k]), 'Enter an address starting with http:// or https://, without the username and password');
     need(!out.mailFrom || mailOk(out.mailFrom), 'Enter a valid email address');
     need(out.reportTo.split(/[,;\s]+/).filter(Boolean).every(mailOk), 'Enter a valid email address');
     need(out.cloud !== 'folder' || out.cloudFolder, 'Enter the folder'); need(!['s3', 'webdav'].includes(out.cloud) || out.cloudUrl, 'Enter the storage address'); need(out.cloud !== 's3' || out.cloudBucket, 'Enter the bucket name');
     // Rahsia lama tidak ikut jika alamat servis ditukar, supaya ia tidak terhantar kepada pihak lain
-    const tied = { plateToken: 'plateUrl', smtpPass: 'smtpHost', cloudPass: 'cloudUrl', hookSecret: 'hookUrl' };
+    const tied = { plateToken: 'plateUrl', smtpPass: 'smtpHost', cloudPass: 'cloudUrl', hookSecret: 'hookUrl', hubKey: 'hubUrl' };
     for (const k of SECRETS) out[k] = body[k] === null ? '' : body[k] ? String(body[k]).slice(0, 400) : tied[k] && host(out[tied[k]].includes('://') ? out[tied[k]] : `http://${out[tied[k]]}`) !== host(old[tied[k]].includes('://') ? old[tied[k]] : `http://${old[tied[k]]}`) ? '' : old[k];
+    need(out.hubRole !== 'site' || (out.hubUrl && out.hubKey), 'Enter the head office address and the key it gave you');
+    need(out.mi === 'off' || (out.miId && out.miSecret), 'Enter the client ID and secret from the MyInvois portal');
+    need(!out.coTin || isTin(out.coTin), 'The TIN is not valid. Example: C2584563200'); need(!out.coBrn || ID_OK.BRN.test(out.coBrn), 'The registration or IC number is not valid'); need(!out.coMsic || /^\d{5}$/.test(out.coMsic), 'The MSIC code has 5 digits'); need(!out.coPost || /^\d{5}$/.test(out.coPost), 'The postcode has 5 digits'); need(!out.coState || /^(0[1-9]|1[0-6])$/.test(out.coState), 'Choose the state'); need(/^\d{3}$/.test(out.miClass), 'The classification code has 3 digits');
     return out;
   }
   const safe = (c) => { const o = { ...c }; for (const k of SECRETS) delete o[k]; return o; };
   const has = (c) => Object.fromEntries(SECRETS.map((k) => [k, !!c[k]]));
   const mask = (ch) => { for (const k of SECRETS) if (ch[k]) ch[k] = ch[k].map((v) => (v ? '••••' : '')); return ch; };
-  return { routes, api, general, safe, has, mask, scaleOut, lan, SIGNAL };
+  return { routes, api, siteOf, takeSite, siteId, changed, general, safe, has, mask, scaleOut, lan, SIGNAL };
 };

@@ -154,6 +154,8 @@ const SCENE = '<div class="scene" aria-hidden="true"><div class="photo"></div><i
 const PIC = { lori: 'lori', container: 'kontena', tank: 'tank' };
 const mini = (v) => `<span class="mini"><img src="${PIC[v]}.webp" alt=""></span>`;
 const ICON = {
+  warn: '<path d="M12 6v7M12 17.500v.5"/>', clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.500V12l3 2"/>', edit: '<path d="M5 19l1-4L16 5l3 3L9 18zM14 7l3 3"/>', gauge: '<path d="M9 4h6M10 4v6l-5 8a1.500 1.500 0 0 0 1.300 2.200h11.400A1.500 1.500 0 0 0 19 18l-5-8V4M8 15h8"/>',
+  sites: '<path d="M12 21s-6.500-5.600-6.500-10.500a6.500 6.500 0 0 1 13 0C18.500 15.400 12 21 12 21z"/><circle cx="12" cy="10.500" r="2.300"/>', head: '<path d="M4 21V6l8-3v18M12 9h8v12M3 21h18M7 9h2M7 13h2M7 17h2M15.500 13h1.500M15.500 17h1.500"/>',
   left: '<path d="M14.500 6l-6 6 6 6"/>', right: '<path d="M9.500 6l6 6-6 6"/>',
   weigh: '<path d="M5 20h14L16.500 9h-9zM12 9V5m-3 0h6"/>', summary: '<path d="M4 20V11M10 20V4M16 20v-7M21 20H2"/>',
   yard: '<path d="M3 7h18v10H3zM7.500 10.500v3M12 10.500v3M16.500 10.500v3"/>',
@@ -210,7 +212,7 @@ const tabs = (name, list, cur, cls = '') => `<div class="tabs ${cls}" role="grou
 const pick = (name, list, cur, label, cls = '') => `<select class="pick ${cls}" data-pick="${name}" aria-label="${label}">${list.map(([k, v]) => `<option value="${esc(k)}" ${String(k) === String(cur) ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
 const onPick = (name, fn) => { const s = $(`[data-pick=${name}]`); if (s) { s.oninput = (e) => e.stopPropagation(); s.onchange = () => fn(s.value); } };
 const onAt = () => { if ($('#at')) $('#at').onchange = (e) => { at = e.target.value; go(page); }; };
-const PAGES = () => [['weigh', L('Weigh')], ...(mods.queue ? [['queue', L('Queue')]] : []), ['yard', 'Yard'], ['records', L('Records')], ['drivers', L('Drivers')], ...(mods.orders ? [['orders', L('Orders')]] : []), ...(mods.invoices && me.role === 'admin' ? [['invoices', L('Invoices')]] : []), ['lists', L('Lists')], ['summary', L('Summary')], ...(me.role === 'admin' ? [['settings', L('Settings')]] : [])];
+const PAGES = () => [['weigh', L('Weigh')], ...(mods.queue ? [['queue', L('Queue')]] : []), ['yard', 'Yard'], ['records', L('Records')], ['drivers', L('Drivers')], ...(mods.orders ? [['orders', L('Orders')]] : []), ...(mods.invoices && me.role === 'admin' ? [['invoices', L('Invoices')]] : []), ['lists', L('Lists')], ['summary', L('Summary')], ...(mods.sites ? [['sites', L('Sites')]] : []), ...(me.role === 'admin' ? [['settings', L('Settings')]] : [])];
 const brand = () => `<b>${esc(system)}</b>${company === 'Your Company' ? '' : `<small>${esc(company)}</small>`}`;
 const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 function shell() {
@@ -253,7 +255,7 @@ async function go(p) {
     main.innerHTML = SKEL; $('#tip')?.remove(); scrollTo(0, 0);
   }
   main.classList.toggle('enter', !same);
-  try { await ({ weigh: weighPage, queue: queuePage, orders: ordersPage, invoices: invoicesPage, yard: yardPage, drivers: driversPage, summary: summaryPage, records: recordsPage, lists: listsPage, settings: settingsPage })[p](); } catch (e) { toast(e.message, true); }
+  try { await ({ weigh: weighPage, queue: queuePage, orders: ordersPage, invoices: invoicesPage, yard: yardPage, drivers: driversPage, summary: summaryPage, records: recordsPage, lists: listsPage, sites: sitesPage, settings: settingsPage })[p](); } catch (e) { toast(e.message, true); }
 }
 const mode = () => picked?.vehicle || vehicle;
 const onBoard = () => units.filter((u) => !u.off);
@@ -570,12 +572,12 @@ async function yardPage() {
     const my = ++seq, list = await api(`boxes?view=${view}&at=${encodeURIComponent(at)}&q=${encodeURIComponent(yardQ)}`);
     if (my !== seq || page !== 'yard') return;
     const full = list.filter((b) => b.state === 'full').length;
-    $('#ycount').textContent = view === 'yard' ? `${N(list.length, '1 unit', '{0} units')}: ${L('{0} loaded, {1} empty', full, list.length - full)}` : N(list.length, '1 recent unit', '{0} recent units');
+    $('#ycount').hidden = !list.length; $('#ycount').textContent = view === 'yard' ? `${N(list.length, '1 unit', '{0} units')}: ${L('{0} loaded, {1} empty', full, list.length - full)}` : N(list.length, '1 recent unit', '{0} recent units');
     const w = (v, m) => (v == null ? '–' : kg(v) + ' kg' + (m ? '*' : ''));
     sync($('.boxes'), list, (b) => b.id, (b) => `<button class="boxc" data-b="${b.id}"><span class="art"><img src="${b.kind === 'trailer' ? 'trel' : b.size === '20 kaki' || (!b.size && b.id % 2) ? 'box2' : 'box1'}.webp" alt=""></span>
       <span class="head" style="flex-wrap:nowrap"><b class="cut">${esc(b.number)}</b><span class="tag ${b.state === 'full' ? 'kont' : ''}">${STATE[b.state]}</span></span><span class="small soft cut">${esc([KIND[b.kind], SIZE(b.size), b.party, b.product].filter(Boolean).join(', '))}</span>
       <span class="w3">${[b.empty_w != null && [L('Empty'), w(b.empty_w, b.empty_manual != null)], b.full_w != null && [L('Loaded'), w(b.full_w)], b.net != null && [L('Goods'), `<b>${w(b.net)}</b>`], b.joint != null && [jointText(b), `${kg(b.joint)} kg`]].filter(Boolean).map(([k, x]) => `<span><small>${k}</small>${x}</span>`).join('') || '<small>' + L('No weight yet') + '</small>'}</span>
-      <span class="small soft">${view === 'yard' ? `${Date.now() - b.in_at < 6e4 ? L('Arrived just now') : L('Arrived {0} ago', ago(b.in_at))}, ${esc(b.in_plate)}` : `${L('Out')} ${when(b.out_at)}${b.out_plate ? ', ' + esc(b.out_plate) : ''}`}${b.sim ? ` (${L('Simulated').toLowerCase()})` : ''}</span></button>`, `<p class="empty full">${view === 'yard' ? L('Nothing in the yard. A container or chassis appears here after a lorry leaves it behind and is weighed.') : L('No units have left yet.')}</p>`);
+      <span class="small soft">${view === 'yard' ? `${Date.now() - b.in_at < 6e4 ? L('Arrived just now') : L('Arrived {0} ago', ago(b.in_at))}, ${esc(b.in_plate)}` : `${L('Out')} ${when(b.out_at)}${b.out_plate ? ', ' + esc(b.out_plate) : ''}`}${b.sim ? ` (${L('Simulated').toLowerCase()})` : ''}</span></button>`, `<div class="empty full nil"><img src="box1.webp" alt=""><p>${view === 'yard' ? L('Nothing in the yard. A container or chassis appears here after a lorry leaves it behind and is weighed.') : L('No units have left yet.')}</p></div>`);
     $('.boxes').onclick = (e) => { const c = e.target.closest('.boxc'); if (c) boxModal(list.find((b) => b.id === +c.dataset.b)); };
   };
   $('#yq').oninput = (e) => { yardQ = e.target.value; clearTimeout(timer); timer = setTimeout(() => load().catch((x) => toast(x.message, true)), 250); };
@@ -635,7 +637,7 @@ async function driversPage() {
     const q = dq.toLowerCase(), list = drivers.filter((d) => (dview === 'off' ? !d.active : d.active && (dview === 'all' || d.due)) && (d.name + ' ' + d.party).toLowerCase().includes(q));
     sync($('.people'), list, (d) => d.id, (d) => `<button class="person" data-d="${d.id}"><span class="ava c${d.id % 5}" aria-hidden="true">${esc(initials(d.name))}</span><span class="mid"><b class="cut">${esc(d.name)}</b><small class="cut">${esc(d.party || L('No company'))}</small></span>
       <span class="pw num">${d.weight == null ? '' : `${kg(d.weight)}<small>kg</small>`}</span><span class="pt">${d.due ? `<span class="tag wait">${d.at ? L('Due, {0}', dayText(d.at)) : L('Never weighed')}</span>` : d.at ? `<small>${L('Weighed {0}', dayText(d.at))}</small>` : ''}</span>${spark(d.history)}</button>`,
-    `<p class="empty full">${!drivers.length ? L('No drivers yet. Add a driver and their first weight.') : dview === 'due' && !q ? L('All drivers have been weighed.') : L('No drivers here.')}</p>`);
+    `<div class="empty full nil"><i class="dot">${svg('drivers')}</i><p>${!drivers.length ? L('No drivers yet. Add a driver and their first weight.') : dview === 'due' && !q ? L('All drivers have been weighed.') : L('No drivers here.')}</p></div>`);
   };
   draw();
   $('#newd').onclick = () => newDriver();
@@ -770,21 +772,23 @@ function lorryModal(l) {
   if ($('#lx', m)) $('#lx', m).onclick = guard(async () => { await api('lorry', { id: l.id, ...(!l.active ? { active: true } : l.visits ? { active: false } : { remove: true }) }); await listDone(L('List updated')); });
   if ($('#see', m)) seeTickets(m, l.plate);
 }
-function nameModal(kind, x) {
+function nameModal(kind, x, after) {
   const admin = me.role === 'admin', add = kind === 'party' ? L('Add company') : L('Add product');
-  const m = modal(x ? x.name : add, `${x ? `<p class="soft">${countT(x.tickets)}, ${lastSeen(x.last)}</p>` : ''}${admin ? `<form id="nf"><label>${L('Name')}<input name="name" required minlength="2" maxlength="80" autocomplete="off" value="${esc(x?.name || '')}">${x?.used ? `<small>${L('Old tickets and reports will use the new name too.')}</small>` : ''}</label><p id="near" class="note wait" hidden></p>${kind === 'party' ? `<label>${L('Address')}<input name="address" maxlength="240" autocomplete="off" value="${esc(x?.address || '')}"></label><div class="grid tight"><label>${L('Phone')}<input name="phone" type="tel" maxlength="40" autocomplete="off" value="${esc(x?.phone || '')}"></label><label>Email<input name="email" type="email" maxlength="120" autocomplete="off" value="${esc(x?.email || '')}"></label></div>` : ''}<button class="btn pri save">${svg(x ? 'check' : 'plus')}${x ? L('Save') : add}</button></form>` : ''}
+  const m = modal(x ? x.name : add, `${x ? `<p class="soft">${countT(x.tickets)}, ${lastSeen(x.last)}</p>` : ''}${admin ? `<form id="nf"><label>${L('Name')}<input name="name" required minlength="2" maxlength="80" autocomplete="off" value="${esc(x?.name || '')}">${x?.used ? `<small>${L('Old tickets and reports will use the new name too.')}</small>` : ''}</label><p id="near" class="note wait" hidden></p>${kind === 'party' ? `<label>${L('Address')}<input name="address" maxlength="240" autocomplete="off" value="${esc(x?.address || '')}"></label><div class="grid tight"><label>${L('Phone')}<input name="phone" type="tel" maxlength="40" autocomplete="off" value="${esc(x?.phone || '')}"></label><label>Email<input name="email" type="email" maxlength="120" autocomplete="off" value="${esc(x?.email || '')}"></label></div>${taxFields(x || {})}` : ''}<button class="btn pri save">${svg(x ? 'check' : 'plus')}${x ? L('Save') : add}</button></form>` : ''}
     ${x ? `<div class="acts">${admin ? `<button class="btn ${x.used || !x.active ? '' : 'red'}" id="lx">${svg(!x.active ? 'eye' : x.used ? 'off' : 'trash')}${!x.active ? L('Show in the list again') : x.used ? L('Hide') : L('Delete')}</button>` : ''}${x.tickets ? `<button class="btn" id="see">${svg('records')}${L('View tickets')}</button>` : ''}</div>` : ''}`);
   const send = async (v, confirm) => {
     try { await api('name', { kind, id: x?.id, ...v, confirm }); } catch (e) {
       if (e.code !== 'merge') throw e;
       return askAgain(e, L('All their tickets will use one name. This cannot be undone.'), () => send(v, true));
     }
+    if (after) { toast(L('List updated')); return after(); }
     await listDone(L('List updated'));
   };
   if ($('#nf', m)) {
     $('#nf', m).onsubmit = guard((e) => send(values(e.target)));
     if (!x) $('#nf', m).name.oninput = (e) => { const n = nearName(kind, e.target.value), b = $('#near', m); b.hidden = !n; if (n) b.textContent = L('Similar name in the list: {0}', n.name); };
   }
+  wireTax(m);
   if ($('#lx', m)) $('#lx', m).onclick = guard(async () => { await api('name', { kind, id: x.id, ...(!x.active ? { active: true } : x.used ? { active: false } : { remove: true }) }); await listDone(L('List updated')); });
   if ($('#see', m)) seeTickets(m, x.name);
 }
@@ -824,23 +828,20 @@ function editTicket(t) {
 let days = 14;
 const tan = (n) => (n / 1000).toLocaleString('en-MY', { maximumFractionDigits: 1 });
 const dm = (t, o = { day: 'numeric', month: 'short' }) => new Date(t).toLocaleDateString(LOC, o);
-async function summaryPage() {
-  const s = await api(`summary?days=${days}&at=${encodeURIComponent(at)}`);
-  if (page !== 'summary') return;
-  const sum = (k) => s.days.reduce((a, d) => a + d[k], 0);
+// Carta harian dan senarai teratas, dikongsi dengan halaman Tapak.
+const calcBox = (t) => (t.net == null && t.in_weight != null && t.out_weight == null ? `<div class="calc one"><div><span class="soft small">${L('Weighed in')}</span><b class="num">${kg(t.in_weight)} kg</b><span class="small">${L('Waiting for weigh out')}</span></div></div>` : `<div class="calc"><div><span class="soft small">Gross</span><b class="num">${kg(t.gross)}</b></div><div><span class="soft small">Tare</span><b class="num">${kg(t.tare)}</b></div><div><span class="soft small">Net (kg)</span><b class="num">${kg(t.net)}</b></div></div>`);
+function dayChart(s, days) {
   const max = Math.max(...s.days.flatMap((d) => [d.receive, d.dispatch]), 1000) / 1000;
   const mag = 10 ** Math.floor(Math.log10(max / 4)), step = [1, 2, 2.5, 5, 10].map((x) => x * mag).find((x) => x * 4 >= max), top = step * 4;
   const every = days > 14 ? 5 : days > 7 ? 2 : 1, h = (v) => `height:${v / 1000 / top * 100}%`;
   const list = (rows) => rows.map((r) => `<div class="b"><span class="cut">${esc(TR(r.name))}</span><b class="num">${tan(r.net)} t</b><i style="width:${r.net / (rows[0].net || 1) * 100}%"></i></div>`).join('') || '<p class="empty">' + L('No data yet.') + '</p>';
-  $('main').innerHTML = `<div class="head"><h1>${L('Summary')}</h1><div class="fbar">${pick('days', [7, 14, 30].map((d) => [d, L('Last {0} days', d)]), days, L('Period'))}${atPick()}</div></div>
-    <div class="tiles"><div class="tile t1"><span>${L('Received')}</span><b class="num">${tan(sum('receive'))} t</b><span class="soft small">${L('from suppliers')}</span></div><div class="tile t2"><span>${L('Dispatched')}</span><b class="num">${tan(sum('dispatch'))} t</b><span class="soft small">${L('to customers')}</span></div>
-      <div class="tile"><span>${L('Completed tickets')}</span><b class="num">${kg(s.count)}</b><span class="soft small">${L('{0} on site, {1} in the yard', s.inside, s.yard)}</span></div><div class="tile"><span>${L('Average time')}</span><b class="num">${s.minutes == null ? '–' : s.minutes < 60 ? s.minutes + ' min' : L('{0}h {1}m', Math.floor(s.minutes / 60), s.minutes % 60)}</b><span class="soft small">${L('from in to out')}</span></div></div>
-    <section class="card"><div class="head"><h2>${L('Net weight per day (tonnes)')}</h2><div class="key"><span>${L('Received')}</span><span>${L('Dispatched')}</span></div></div>
+  return `<section class="card"><div class="head"><h2>${L('Net weight per day (tonnes)')}</h2><div class="key"><span>${L('Received')}</span><span>${L('Dispatched')}</span></div></div>
       <div class="chart"><div class="plot" style="--w:${days * 15}px">${[0, 1, 2, 3, 4].map((i) => `<div class="gl" style="bottom:${i * 25}%"><span class="num">${Number((step * i).toPrecision(3))}</span></div>`).join('')}
       ${s.days.map((d, i) => `<div class="col" tabindex="0" data-i="${i}" aria-label="${dm(d.day)}: ${L('received {0} t, dispatched {1} t', tan(d.receive), tan(d.dispatch))}">${d.receive ? `<i style="${h(d.receive)}"></i>` : '<i style="height:0"></i>'}<i style="${h(d.dispatch)}"></i>${(days - 1 - i) % every ? '' : `<span>${days > 7 ? dm(d.day, { day: 'numeric' }) : dm(d.day)}</span>`}</div>`).join('')}</div></div>
       <details><summary>${L('View as a table')}</summary><table><thead><tr><th>${L('Date')}</th><th class="n">${L('Received (t)')}</th><th class="n">${L('Dispatched (t)')}</th><th class="n">${L('Tickets')}</th></tr></thead><tbody>${[...s.days].reverse().map((d) => `<tr><td>${dm(d.day)}</td><td class="n num">${tan(d.receive)}</td><td class="n num">${tan(d.dispatch)}</td><td class="n num">${d.count}</td></tr>`).join('')}</tbody></table></details></section>
-    <div class="two"><section class="card body"><h2>${L('Top products')}</h2><div class="bars">${list(s.products)}</div></section><section class="card body"><h2>${L('Top companies')}</h2><div class="bars">${list(s.parties)}</div></section></div>`;
-  onPick('days', (v) => { days = +v; go('summary'); }); onAt();
+    <div class="two even"><section class="card body"><h2>${L('Top products')}</h2><div class="bars">${list(s.products)}</div></section><section class="card body"><h2>${L('Top companies')}</h2><div class="bars alt">${list(s.parties)}</div></section></div>`;
+}
+function chartTips(s) {
   $$('.col').forEach((c) => {
     c.onmouseenter = c.onfocus = () => {
       const d = s.days[c.dataset.i], r = c.getBoundingClientRect();
@@ -851,6 +852,17 @@ async function summaryPage() {
     };
     c.onmouseleave = c.onblur = () => $('#tip')?.remove();
   });
+}
+async function summaryPage() {
+  const s = await api(`summary?days=${days}&at=${encodeURIComponent(at)}`);
+  if (page !== 'summary') return;
+  const sum = (k) => s.days.reduce((a, d) => a + d[k], 0);
+  $('main').innerHTML = `<div class="head"><h1>${L('Summary')}</h1><div class="fbar">${pick('days', [7, 14, 30].map((d) => [d, L('Last {0} days', d)]), days, L('Period'))}${atPick()}</div></div>
+    <div class="tiles"><div class="tile t1"><span>${L('Received')}</span><b class="num">${tan(sum('receive'))} t</b><span class="soft small">${L('from suppliers')}</span></div><div class="tile t2"><span>${L('Dispatched')}</span><b class="num">${tan(sum('dispatch'))} t</b><span class="soft small">${L('to customers')}</span></div>
+      <div class="tile"><span>${L('Completed tickets')}</span><b class="num">${kg(s.count)}</b><span class="soft small">${L('{0} on site, {1} in the yard', s.inside, s.yard)}</span></div><div class="tile"><span>${L('Average time')}</span><b class="num">${s.minutes == null ? '–' : s.minutes < 60 ? s.minutes + ' min' : L('{0}h {1}m', Math.floor(s.minutes / 60), s.minutes % 60)}</b><span class="soft small">${L('from in to out')}</span></div></div>
+    ${dayChart(s, days)}`;
+  onPick('days', (v) => { days = +v; go('summary'); }); onAt();
+  chartTips(s);
 }
 
 // ---------- rekod ----------
@@ -894,7 +906,7 @@ async function showTicket(id) {
   const d = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
   const c = t.vehicle === 'container', drvLine = (n, w) => (n || w === 0 ? `<br>${esc(drvText(n, w))}` : '');
   const m = modal(t.ticket_no, `<div class="head"><span class="plate" style="font-size:1.35rem">${esc(t.plate)}</span><span class="tags">${t.edits.length ? '<span class="tag wait">' + L('Corrected') + '</span>' : ''}${tag(t.status)}</span></div>
-    ${c ? resultRows(t) : ''}<div class="calc" ${c ? 'hidden' : ''}><div><span class="soft small">Gross</span><b class="num">${kg(t.gross)}</b></div><div><span class="soft small">Tare</span><b class="num">${kg(t.tare)}</b></div><div><span class="soft small">Net (kg)</span><b class="num">${kg(t.net)}</b></div></div>${t.over_by ? `<p class="note err">${L('{0} kg over the load limit', kg(t.over_by))}</p>` : ''}${t.driver_known && t.status !== 'open' ? `<p class="soft small">${L(c ? 'The prime mover weight excludes the driver.' : 'Gross and tare exclude the driver.')}</p>` : t.driver_gap ? GAP : ''}
+    ${c ? resultRows(t) : ''}${c ? '' : calcBox(t)}${t.over_by ? `<p class="note err">${L('{0} kg over the load limit', kg(t.over_by))}</p>` : ''}${t.driver_known && t.status !== 'open' ? `<p class="soft small">${L(c ? 'The prime mover weight excludes the driver.' : 'Gross and tare exclude the driver.')}</p>` : t.driver_gap ? GAP : ''}
     <dl>${d(L('Vehicle'), VEHICLE[t.vehicle])}${c ? '' : d(L('Purpose'), TYPE[t.type])}${d(L('Company'), esc(t.party))}${d(L('Product'), esc(t.product))}${d(L('Driver'), esc([...new Set([t.driver, t.out_driver])].filter(Boolean).join(', ')))}${orderLines(t, d)}${d(L('Notes'), esc(t.remarks))}
     ${c ? t.weighings.map((w, i) => d(L('Weighing {0}', i + 1), `<b class="num">${kg(w.weight)} kg</b>${src(w.source)}<br><span class="soft small">${esc(loadText(t, w))}${drvLine(w.driver, w.dw)}<br>${when(w.at)}, ${esc(w.by)}</span>`)).join('') + d(L('Out'), t.out_at && when(t.out_at)) : ''}
     ${c ? '' : d(L('In'), `<b class="num">${kg(t.in_weight)} kg</b>${src(t.in_source)}<br><span class="soft small">${when(t.in_at)}, ${esc(t.in_by)}${t.in_scale_name ? '<br>' + esc(t.in_scale_name) : ''}${drvLine(t.driver, t.in_dw)}</span>`)}
@@ -952,7 +964,7 @@ async function historyTab() {
   $('#pane').innerHTML = `<section class="card body">
     <form class="filters"><label class="q">${L('Search')}<input name="q" type="search" placeholder="${L('Person, plate, ticket or name')}" value="${esc(hf.q)}"></label><label>${L('Period')}${pick('hrange', PERIODS(), hrange, L('Period'))}</label><label ${hrange === 'x' ? '' : 'hidden'}>${L('From')}<input name="from" type="date" required value="${hf.from}"></label><label ${hrange === 'x' ? '' : 'hidden'}>${L('To')}<input name="to" type="date" required value="${hf.to}"></label>
     <label>${L('Type')}<select name="group"><option value="">${L('All')}</option>${Object.entries(HGROUP).map(([k, v]) => `<option value="${k}" ${hf.group === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></form><p class="soft" id="htotal"></p><div id="log"></div><button class="btn" id="hmore" hidden>${svg('plus')}${L('Show more')}</button></section>`;
-  const group = (a) => ({ weigh_in: 'weigh', weigh_out: 'weigh', weigh_container: 'weigh', finish: 'weigh', ticket_edit: 'fix', void: 'fix', undo_weighing: 'fix', config: 'admin', user_add: 'admin', user_update: 'admin', login: 'admin', scale: 'admin', barrier: 'admin', api_key: 'admin', price: 'office', invoice: 'office', send: 'office' }[a] || 'lists');
+  const group = (a) => ({ weigh_in: 'weigh', weigh_out: 'weigh', weigh_container: 'weigh', finish: 'weigh', ticket_edit: 'fix', void: 'fix', undo_weighing: 'fix', config: 'admin', user_add: 'admin', user_update: 'admin', login: 'admin', scale: 'admin', site: 'admin', photos: 'admin', einvoice: 'admin', barrier: 'admin', api_key: 'admin', price: 'office', invoice: 'office', send: 'office' }[a] || 'lists');
   let offset = 0, seq = 0, day = '';
   const load = async (more) => {
     const my = ++seq; if (!more) { offset = 0; day = ''; }
@@ -978,7 +990,7 @@ async function historyTab() {
 
 // ---------- tetapan ----------
 let tab = 'signal';
-const SETS = () => [['signal', L('Weighbridges')], ['slip', L('General')], ['sending', L('Sending')], ['connect', L('Connections')], ['backup', 'Backup'], ['users', L('Users')], ['history', L('Activity')]];
+const SETS = () => [['signal', L('Weighbridges')], ['slip', L('General')], ['sending', L('Sending')], ['connect', L('Connections')], ['mi', 'MyInvois'], ['hub', L('Head office')], ['backup', 'Backup'], ['users', L('Users')], ['history', L('Activity')]];
 async function settingsPage() {
   clearInterval(pageTimer);
   const all = await api('config?scale=' + scaleId), { config: c, protocols } = all;
@@ -986,7 +998,7 @@ async function settingsPage() {
   $('main').innerHTML = `<h1>${L('Settings')}</h1>${tabs('tab', SETS(), tab, 'menu')}${pick('tab', SETS(), tab, L('Settings'), 'menu')}<div id="pane"></div>`;
   onPick('tab', (v) => { tab = v; go('settings'); });
   $$('[data-tab]').forEach((b) => { b.onclick = () => { tab = b.dataset.tab; go('settings'); }; });
-  await ({ signal: signalTab, slip: generalTab, sending: sendingTab, connect: connectTab, backup: backupTab, users: usersTab, history: historyTab })[tab](c, protocols, all);
+  await ({ signal: signalTab, slip: generalTab, sending: sendingTab, connect: connectTab, mi: miTab, hub: hubTab, backup: backupTab, users: usersTab, history: historyTab })[tab](c, protocols, all);
 }
 const inp = (c, k, label, extra = '', hint = '') => `<label>${label}<input name="${k}" value="${esc(c[k])}" ${extra}>${hint && `<small>${hint}</small>`}</label>`;
 const NUM = 'type="number" required step="any"';

@@ -24,6 +24,7 @@ module.exports = (AppError, DEFAULTS) => ({
       CREATE INDEX IF NOT EXISTS bookings_status ON bookings(status);
       CREATE TABLE IF NOT EXISTS photos (id INTEGER PRIMARY KEY, ticket_id INTEGER NOT NULL REFERENCES tickets(id), stage TEXT NOT NULL, camera TEXT NOT NULL, at INTEGER NOT NULL, file TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS photos_ticket ON photos(ticket_id);`);
+    this.column('photos', 'copied', 'INTEGER'); // NULL: belum disalin ke tempat lain, 0: failnya tiada pada PC ini
     for (const [c, t] of [['in_scale', 'INTEGER NOT NULL DEFAULT 1'], ['out_scale', 'INTEGER'], ['order_id', 'INTEGER'], ['do_weight', 'REAL'], ['over_by', 'REAL']]) this.column('tickets', c, t);
     this.column('weighings', 'scale', 'INTEGER NOT NULL DEFAULT 1'); this.column('lorries', 'max_gross', 'REAL');
     for (const c of ['address', 'phone', 'email']) this.column('parties', c, "TEXT NOT NULL DEFAULT ''");

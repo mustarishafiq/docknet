@@ -24,7 +24,7 @@ async function call(url, { method = 'GET', user, pass = '', headers = {}, body, 
   }
   const parts = []; let n = 0;
   for await (const c of r.body || []) { n += c.length; if (n > max) throw new Error('Too much data'); parts.push(c); }
-  return { ok: r.ok, status: r.status, type: r.headers.get('content-type') || '', body: Buffer.concat(parts) };
+  return { ok: r.ok, status: r.status, wait: Number(r.headers.get('retry-after')) || 0, type: r.headers.get('content-type') || '', body: Buffer.concat(parts) };
 }
 const reason = (e) => {
   const c = e?.cause?.code || e?.code;

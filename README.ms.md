@@ -15,8 +15,9 @@ Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian me
 - Kamera yang menyimpan gambar setiap timbangan dan mengisi plat
 - Lampu isyarat dan palang, melalui relay rangkaian
 - Harga, invois dan penyata pembekal, sebagai PDF, melalui emel atau WhatsApp
-- Beberapa weighbridge dan cawangan dalam satu sistem
-- [API dan webhook](docs/API.md) untuk sistem lain, dan backup disulitkan di luar PC
+- Invois jualan dihantar terus ke MyInvois LHDN sebagai e-invois, dengan kod QR pada PDF
+- Beberapa weighbridge dan cawangan dalam satu sistem, dan halaman ibu pejabat untuk tapak yang berjauhan
+- [API dan webhook](docs/API.md) untuk sistem lain, dan backup rekod serta gambar yang disulitkan di luar PC
 - Senarai lori dengan berat kosong biasa, dan amaran apabila beratnya lari jauh
 - Senarai syarikat dan produk yang mencari ejaan berganda dan menggabungkannya
 - Pembetulan tiket tanpa menyentuh berat, dan rekod siapa buat apa
@@ -92,7 +93,19 @@ Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan
 - Tambah di **Tetapan > Weighbridge**, setiap satu dengan indicator, kamera, lampu dan awalan tiket sendiri. Indicator mesti bersambung dengan PC yang menjalankan DockNet.
 - Lori boleh weigh in di satu weighbridge dan weigh out di weighbridge lain.
 - Isi **Cawangan** jika tempatnya berbeza. Giliran diasingkan mengikut cawangan, dan rekod serta ringkasan boleh ditapis.
-- Dua tapak yang berjauhan perlu DockNet masing-masing, kecuali isyarat serial indicator sampai ke PC yang sama (contohnya melalui penukar serial ke rangkaian dengan port COM maya).
+
+## Ibu pejabat dan tapak yang berjauhan
+
+Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun internet terputus. Semua tapak menghantar rekod ke satu ibu pejabat, yang memaparkan semuanya di halaman **Tapak**: berat semasa, tiket, yard, invois dan jumlah.
+
+1. Di ibu pejabat, buka **Tetapan > Ibu pejabat**, pilih **Ibu pejabat** dan simpan. Di halaman **Tapak**, tekan **Tambah tapak** dan salin kuncinya.
+2. Di tapak, buka **Tetapan > Ibu pejabat**, pilih **Tapak**, kemudian isi alamat ibu pejabat dan kunci itu.
+3. Rekod lama dihantar dahulu. Selepas itu, perubahan sampai dalam beberapa saat. Selepas internet terputus, tapak menyambung semula sendiri.
+
+- Tapak yang menyambung ke ibu pejabat, jadi hanya ibu pejabat perlu alamat yang boleh dicapai. Melalui internet, guna VPN (seperti Tailscale) atau letakkan DockNet di belakang reverse proxy HTTPS. Jangan buka port HTTP biasa ke internet.
+- Ibu pejabat boleh menghantar syarikat, produk dan harga ke semua tapak.
+- Rekod tapak hanya boleh dilihat di ibu pejabat. Betulkan di tapak itu sendiri.
+- Gambar kamera kekal di tapak.
 
 ## Giliran dan pesanan
 
@@ -111,11 +124,25 @@ Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan
 
 ## Harga, invois dan penghantaran
 
-- Tetapkan harga setan bagi setiap produk, bagi satu syarikat, atau pada pesanan. **Invois > Belum diinvois** mengumpulkan tiket yang belum masuk invois.
+- Tetapkan harga satu tan bagi setiap produk, bagi satu syarikat, atau pada pesanan. **Invois > Belum diinvois** mengumpulkan tiket yang belum masuk invois.
 - Invois yang sudah dikeluarkan kekal dengan harga dan cukainya. Jika salah, batalkan dan keluarkan yang baharu. Tiket dalam invois tidak boleh dibatalkan selagi invois itu belum dibatalkan.
 - Belian menjadi penyata pembekal untuk bayaran.
-- Invois ialah PDF. **Ia tidak dihantar ke MyInvois (e-Invois LHDN)**; guna sistem akaun anda untuk itu.
 - Emel perlukan server emel sendiri (SMTP) di **Tetapan > Penghantaran**. DockNet boleh mengemel slip apabila lori keluar dan laporan setiap hari. WhatsApp dibuka dengan butiran siap ditulis untuk dihantar.
+
+## MyInvois (e-Invois LHDN)
+
+1. Di portal MyInvois, daftar sistem ERP anda untuk dapatkan Client ID dan Client Secret. Portal ujian (preprod) menggunakan yang berasingan.
+2. Buka **Tetapan > MyInvois**, pilih **Uji**, isi kedua-duanya dan lengkapkan butiran cukai syarikat anda. Tekan **Uji sambungan**.
+3. Isi butiran cukai setiap pelanggan di **Senarai > Syarikat**, atau terus daripada invois. TIN boleh disemak dengan LHDN.
+4. Buka invois jualan dan tekan **Hantar ke MyInvois**, atau hidupkan penghantaran sebaik invois dikeluarkan.
+5. Apabila invois ujian diterima, tukar ke **Sebenar** dengan Client ID dan Client Secret sebenar.
+
+- Apabila LHDN menerima invois, PDF mendapat kod QR dan ID e-invois. Jika tidak, DockNet tunjukkan sebabnya supaya boleh dibetulkan dan dihantar semula.
+- Jika internet terputus semasa menghantar, DockNet semak dahulu sama ada LHDN sudah menerima invois itu sebelum menghantar semula.
+- Membatalkan invois yang sah turut membatalkannya di LHDN, dan ini hanya boleh dalam tempoh 72 jam. Selepas itu, keluarkan nota kredit di portal MyInvois, kemudian batalkan di DockNet.
+- Hanya invois jualan dalam RM dihantar. Invois bil sendiri untuk belian, nota kredit dan invois gabungan bulanan tidak dibuat di sini.
+- DockNet menggunakan e-invois versi 1.0 yang tidak perlukan sijil digital. LHDN merancang untuk menamatkan versi itu pada tarikh yang belum diumumkan.
+- Sahkan jenis cukai, kod MSIC dan kod klasifikasi dengan akauntan anda.
 
 ## Pembetulan dan sejarah
 
@@ -136,7 +163,7 @@ Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan
 
 Database: `data/weighbridge.db`. Backup harian: `data/backup/` (30 terakhir).
 
-Sediakan salinan di luar PC di **Tetapan > Backup**: folder Google Drive, OneDrive atau rangkaian, storan S3 (Cloudflare R2, Backblaze B2, Wasabi, Amazon S3) atau WebDAV (Nextcloud). Dengan password backup, salinan disulitkan. Tanpa password itu ia tidak boleh dibuka, jadi simpan di tempat selamat. Gambar tidak termasuk dalam backup; salin `data/photos` sendiri jika perlu.
+Sediakan salinan di luar PC di **Tetapan > Backup**: folder Google Drive, OneDrive atau rangkaian, storan S3 (Cloudflare R2, Backblaze B2, Wasabi, Amazon S3) atau WebDAV (Nextcloud). Dengan password backup, salinan disulitkan. Tanpa password itu ia tidak boleh dibuka, jadi simpan di tempat selamat. Beberapa tapak boleh berkongsi satu tempat backup: setiap DockNet meletakkan kod sendiri pada nama fail. Hidupkan **Salin gambar kamera sekali** untuk sertakan gambar. Gambar baharu disalin dalam seminit, dan salinannya kekal walaupun gambar lama dipadam daripada PC.
 
 Untuk pulihkan, hentikan DockNet dan jalankan ini dalam foldernya:
 
@@ -144,7 +171,7 @@ Untuk pulihkan, hentikan DockNet dan jalankan ini dalam foldernya:
 npm run restore -- fail-backup data/restored.db "password backup"
 ```
 
-Kemudian tukar nama `data/weighbridge.db` untuk menyimpannya, padam `weighbridge.db-wal` dan `weighbridge.db-shm` jika ada, dan tukar nama `restored.db` kepada `weighbridge.db`. Mulakan DockNet semula.
+Kemudian tukar nama `data/weighbridge.db` untuk menyimpannya, padam `weighbridge.db-wal` dan `weighbridge.db-shm` jika ada, dan tukar nama `restored.db` kepada `weighbridge.db`. Mulakan DockNet semula. Jika gambar turut disalin, buka **Tetapan > Backup** dan tekan **Ambil semula**.
 
 Test: `npm test`
 

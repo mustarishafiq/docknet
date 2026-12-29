@@ -15,8 +15,9 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 - Cameras that keep a picture of every weighing and fill in the plate
 - Traffic lights and a barrier, through a network relay
 - Prices, invoices and supplier statements, as PDF, by email or WhatsApp
-- Several weighbridges and branches in one system
-- An [API and webhook](docs/API.md) for other systems, and an encrypted backup outside the PC
+- Sales invoices sent straight to LHDN MyInvois as e-invoices, with the QR code on the PDF
+- Several weighbridges and branches in one system, and a head office page for sites that are far apart
+- An [API and webhook](docs/API.md) for other systems, and an encrypted backup of records and pictures outside the PC
 - A list of lorries with their usual empty weight, and a warning when one is far off
 - Company and product lists that find spelling duplicates and merge them
 - Ticket corrections that never touch the weights, and a record of who did what
@@ -32,6 +33,8 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 | ![An invoice made from the weighing tickets](docs/images/invoices.webp) | ![Screen for drivers with the plate, weight and next lorries](docs/images/display.webp) |
 | **Drivers** | **Summary** |
 | ![Drivers with their latest weight and who is due](docs/images/drivers.webp) | ![Tonnes received and dispatched each day](docs/images/summary.webp) |
+| **Sites** | **MyInvois** |
+| ![Head office page with the live weight and tonnes of every site](docs/images/sites.webp) | ![A sales invoice accepted by LHDN](docs/images/myinvois.webp) |
 | **Lists** | **Activity** |
 | ![Lorries with their usual empty weight, one of them unusual](docs/images/lists.webp) | ![Who weighed and corrected each ticket](docs/images/activity.webp) |
 
@@ -113,7 +116,19 @@ Before real use, compare the system with the indicator display at several weight
 - Add one in **Settings > Weighbridges**, each with its own indicator, cameras, lights and ticket prefix. The indicators must be connected to the PC that runs DockNet.
 - A lorry can weigh in on one and out on another.
 - Give each a **Branch** if they are at different places. The queue is separate for each branch, and records and summaries can be filtered.
-- Two sites far apart each need their own DockNet, unless the indicator's serial signal reaches the same PC (for example through a serial-to-network adapter with a virtual COM port).
+
+## Head office and sites far apart
+
+Each site runs its own DockNet, so weighing continues when the internet is down. The sites send their records to one head office, which shows them all on the **Sites** page: live weights, tickets, yard, invoices and totals.
+
+1. At the head office, open **Settings > Head office**, choose **Head office** and save. On the **Sites** page press **Add site** and copy the key.
+2. At the site, open **Settings > Head office**, choose **Site**, then enter the head office address and the key.
+3. Old records are sent first. After that, changes arrive within seconds. After an outage the site catches up by itself.
+
+- The site connects to the head office, so only the head office needs an address the sites can reach. Over the internet, use a VPN (such as Tailscale) or put DockNet behind an HTTPS reverse proxy. Do not open its plain HTTP port to the internet.
+- The head office can send its companies, products and prices to every site.
+- Records from a site are read-only at the head office. Correct them at the site.
+- Camera pictures stay at the site.
 
 ## Queue and orders
 
@@ -135,8 +150,22 @@ Before real use, compare the system with the indicator display at several weight
 - Set a price per tonne for each product, for one company, or on the order. **Invoices > To invoice** gathers the tickets that are not on an invoice yet.
 - An issued invoice keeps its prices and tax. If something is wrong, void it and issue a new one. A ticket on an invoice can't be voided until that invoice is voided.
 - Purchases become a supplier statement for payment.
-- The invoice is a PDF. **It is not submitted to MyInvois (LHDN e-Invoice)**; use your accounting system for that.
 - Email needs your own mail server (SMTP) in **Settings > Sending**. DockNet can email the slip when a lorry leaves and a report every day. WhatsApp opens with the details written out, ready to send.
+
+## MyInvois (LHDN e-Invoice)
+
+1. In the MyInvois portal, register your ERP system to get a Client ID and Client Secret. The test portal (preprod) has separate ones.
+2. Open **Settings > MyInvois**, choose **Test**, enter both, and fill in your company's tax details. Press **Test the connection**.
+3. Fill in the tax details of each customer in **Lists > Companies**, or from the invoice itself. The TIN can be checked with LHDN.
+4. Open a sales invoice and press **Send to MyInvois**, or switch on sending as soon as an invoice is issued.
+5. When the test invoices are accepted, change to **Real** with the real Client ID and Secret.
+
+- When LHDN accepts the invoice, its PDF gets the QR code and e-invoice ID. If not, DockNet shows the reason so you can fix it and send again.
+- If the internet drops while sending, DockNet checks whether LHDN already has the invoice before it sends again.
+- Voiding a valid invoice also cancels it at LHDN, which is only possible within 72 hours. After that, issue a credit note in the MyInvois portal, then void it in DockNet.
+- Only sales invoices in RM are sent. Self-billed invoices for purchases, credit notes and monthly consolidated invoices are not made here.
+- DockNet uses e-invoice version 1.0, which needs no digital certificate. LHDN plans to retire that version at a date it has not announced.
+- Check the tax type, MSIC and classification code with your accountant.
 
 ## Corrections and activity
 
@@ -157,7 +186,7 @@ Before real use, compare the system with the indicator display at several weight
 
 Database: `data/weighbridge.db`. Daily backup: `data/backup/` (last 30).
 
-Set up a copy outside the PC in **Settings > Backup**: a Google Drive, OneDrive or network folder, S3 storage (Cloudflare R2, Backblaze B2, Wasabi, Amazon S3) or WebDAV (Nextcloud). With a backup password, the copy is encrypted. Without that password it can't be opened, so keep it somewhere safe. Pictures are not in the backup; copy `data/photos` yourself if you need them.
+Set up a copy outside the PC in **Settings > Backup**: a Google Drive, OneDrive or network folder, S3 storage (Cloudflare R2, Backblaze B2, Wasabi, Amazon S3) or WebDAV (Nextcloud). With a backup password, the copy is encrypted. Without that password it can't be opened, so keep it somewhere safe. Several sites can share one backup place: each DockNet puts its own code in the file names. Switch on **Copy camera pictures too** to include the pictures. New ones are copied within a minute, and copies stay there when old pictures are deleted from the PC.
 
 To restore, stop DockNet and run this in its folder:
 
@@ -165,7 +194,7 @@ To restore, stop DockNet and run this in its folder:
 npm run restore -- backup-file data/restored.db "backup password"
 ```
 
-Then rename `data/weighbridge.db` to keep it, delete `weighbridge.db-wal` and `weighbridge.db-shm` if they are there, and rename `restored.db` to `weighbridge.db`. Start DockNet again.
+Then rename `data/weighbridge.db` to keep it, delete `weighbridge.db-wal` and `weighbridge.db-shm` if they are there, and rename `restored.db` to `weighbridge.db`. Start DockNet again. If the pictures were copied too, open **Settings > Backup** and press **Bring them back**.
 
 Test: `npm test`
 

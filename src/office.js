@@ -1,6 +1,7 @@
 'use strict';
 // Harga, invois, kunci API dan kerja penghantaran (emel, webhook). Kaedah ini digabungkan ke dalam Store.
 const crypto = require('node:crypto');
+const { linkOf } = require('./myinvois');
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const sen = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const PREFIX = { dispatch: 'INV', receive: 'PS' };
@@ -20,6 +21,10 @@ module.exports = (AppError) => ({
       CREATE TABLE IF NOT EXISTS api_keys (id INTEGER PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, hint TEXT NOT NULL, scope TEXT NOT NULL CHECK (scope IN ('read','write')), created INTEGER NOT NULL, last_used INTEGER);
       CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, at INTEGER NOT NULL, done_at INTEGER, failed INTEGER NOT NULL DEFAULT 0, error TEXT);
       CREATE INDEX IF NOT EXISTS jobs_next ON jobs(done_at, failed, next_at);`);
+    // MyInvois: '' belum dihantar, queued, sent (sedang disemak), valid, invalid, cancelled. unsure=1: jawapan penghantaran belum diterima.
+    for (const [c, t] of [['status', "TEXT NOT NULL DEFAULT ''"], ['env', "TEXT NOT NULL DEFAULT ''"], ['uuid', 'TEXT'], ['sub', 'TEXT'], ['long', 'TEXT'], ['at', 'INTEGER'], ['valid_at', 'INTEGER'], ['error', 'TEXT'], ['next', 'INTEGER NOT NULL DEFAULT 0'], ['tries', 'INTEGER NOT NULL DEFAULT 0'], ['unsure', 'INTEGER NOT NULL DEFAULT 0']]) this.column('invoices', 'mi_' + c, t);
+    for (const c of ['tin', 'id_type', 'id_no', 'sst', 'city', 'postcode', 'state', 'country']) this.column('parties', c, "TEXT NOT NULL DEFAULT ''");
+    this.column('prices', 'hub', 'INTEGER NOT NULL DEFAULT 0'); // 1: ditetapkan oleh ibu pejabat
   },
 
   // --- harga ---
@@ -28,6 +33,7 @@ module.exports = (AppError) => ({
     return this.tx(() => {
       const old = id ? this.get('SELECT * FROM prices WHERE id=?', id) : null;
       if (id && !old) throw new AppError(404, 'not_found', 'Price not found');
+      if (old?.hub) throw new AppError(409, 'hub', 'This price comes from the head office. Change it there.');
       if (remove) this.run('DELETE FROM prices WHERE id=?', id);
       else {
         f = { ...f, product: this.known('product', f.product), party: this.known('party', f.party) };
@@ -49,7 +55,7 @@ module.exports = (AppError) => ({
   // --- invois: berat bersih x harga setan. Tiket yang sudah diinvois tidak disenaraikan lagi ---
   billable({ type, party, from, to }) {
     const sim = (c) => (this.rules.withSim ? '' : c), free = (p, id) => `NOT EXISTS (SELECT 1 FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.status<>'void' AND l.item='${p}'||${id})`;
-    const rows = [...this.all(`SELECT 't'||id item,id ticket_id,ticket_no,plate,out_at at,product,'' unit,net,party,order_id FROM tickets WHERE status='closed' AND vehicle<>'container' AND net>0 AND type=? AND (?='' OR party=? COLLATE NOCASE) AND out_at>=? AND out_at<? AND ${free('t', 'id')} ${sim("AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'")}`, type, party, party, from, to),
+    const rows = [...this.all(`SELECT 't'||id item,id ticket_id,ticket_no,plate,out_at at,product,'' unit,net,party,order_id FROM tickets WHERE status='closed' AND vehicle<>'container' AND net>0 AND type=? AND (?='' OR party=? COLLATE NOCASE) AND out_at>=? AND out_at<? AND ${free('t', 'tickets.id')} ${sim("AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'")}`, type, party, party, from, to),
       ...this.all(`SELECT 'b'||b.id item,t.id ticket_id,t.ticket_no,t.plate,b.out_at at,b.product,b.number unit,b.net,b.party,t.order_id FROM boxes b JOIN tickets t ON t.id=${type === 'receive' ? 'b.in_ticket' : 'b.out_ticket'} WHERE b.status='out' AND b.out_ticket IS NOT NULL AND b.net>0 AND b.type=? AND (?='' OR b.party=? COLLATE NOCASE) AND b.out_at>=? AND b.out_at<? AND ${free('b', 'b.id')} ${sim('AND b.sim=0')}`, type, party, party, from, to)];
     return rows.sort((a, b) => a.at - b.at).map((r) => { const price = this.priceOf(type, r.product, r.party, r.at, r.order_id); return { ...r, price, amount: price == null ? null : sen(r.net / 1000 * price) }; });
   },
@@ -79,10 +85,10 @@ module.exports = (AppError) => ({
   invoice(id) {
     const v = this.get('SELECT * FROM invoices WHERE id=?', id);
     if (!v) throw new AppError(404, 'not_found', 'Invoice not found');
-    return { ...v, lines: this.all('SELECT * FROM invoice_lines WHERE invoice_id=? ORDER BY at, rowid', id), contact: this.get('SELECT phone,email FROM parties WHERE name=?', v.party) || {} };
+    return { ...v, lines: this.all('SELECT * FROM invoice_lines WHERE invoice_id=? ORDER BY at, rowid', id), contact: this.get('SELECT phone,email,tin,id_type,id_no,sst FROM parties WHERE name=?', v.party) || {} };
   },
   invoices({ q = '', status = '', type = '', limit = 100, offset = 0 }) {
-    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`, late = status === 'late', w = `FROM invoices WHERE (?='' OR status=?) AND (?='' OR type=?) AND (no LIKE ? ESCAPE '\\' OR party LIKE ? ESCAPE '\\') ${late ? 'AND due<' + new Date().setHours(0, 0, 0, 0) : ''}`, s = late ? 'issued' : status, a = [s, s, type, type, like, like];
+    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`, late = status === 'late', mi = status === 'mi_bad', w = `FROM invoices WHERE (?='' OR status=?) AND (?='' OR type=?) AND (no LIKE ? ESCAPE '\\' OR party LIKE ? ESCAPE '\\') ${late ? 'AND due<' + new Date().setHours(0, 0, 0, 0) : mi ? "AND mi_status='invalid' AND status<>'void'" : ''}`, s = late ? 'issued' : mi ? '' : status, a = [s, s, type, type, like, like];
     const sum = (t) => this.get("SELECT COALESCE(SUM(total),0) n, COALESCE(SUM(CASE WHEN due<? THEN total END),0) late FROM invoices WHERE status='issued' AND type=?", new Date().setHours(0, 0, 0, 0), t);
     return { rows: this.all(`SELECT * ${w} ORDER BY id DESC LIMIT ? OFFSET ?`, ...a, limit, offset), total: this.get(`SELECT COUNT(*) n ${w}`, ...a).n, owed: sum('dispatch'), owing: sum('receive') };
   },
@@ -135,7 +141,7 @@ module.exports = (AppError) => ({
   },
   publicInvoice(v) {
     const iso = (n) => (n ? new Date(n).toISOString() : null);
-    return { id: v.id, no: v.no, kind: v.type === 'dispatch' ? 'sale' : 'purchase', status: v.status, company: v.party, issued_at: iso(v.at), due_at: iso(v.due), currency: v.currency, net_kg: v.net, subtotal: v.subtotal, tax_name: v.tax_name, tax_rate: v.tax_rate, tax: v.tax, total: v.total,
+    return { id: v.id, no: v.no, kind: v.type === 'dispatch' ? 'sale' : 'purchase', status: v.status, company: v.party, issued_at: iso(v.at), due_at: iso(v.due), currency: v.currency, net_kg: v.net, subtotal: v.subtotal, tax_name: v.tax_name, tax_rate: v.tax_rate, tax: v.tax, total: v.total, myinvois: v.mi_status ? { status: v.mi_status, test: v.mi_env === 'test', id: v.mi_uuid, link: linkOf(v) } : null,
       ...(v.lines ? { lines: v.lines.map((l) => ({ ticket_no: l.ticket_no, plate: l.plate, unit: l.unit || null, at: iso(l.at), product: l.product, net_kg: l.net, price_per_tonne: l.price, amount: l.amount })) } : {}) };
   },
 

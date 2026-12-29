@@ -63,6 +63,10 @@ A ticket:
 
 A trailer ticket has `purpose: null` and a `units` list with the weight of each container and chassis. Ignore tickets with `simulated: true`: they come from the simulator.
 
+An invoice has `myinvois`: `null` when it was never sent, or `status` (`queued`, `sent`, `valid`, `invalid`, `cancelled`), `test`, `id` (the LHDN e-invoice ID) and `link`.
+
+The API covers one DockNet only. A head office does not return the records of its sites here.
+
 ## Write
 
 Both need a **Read and write** key and a JSON body.

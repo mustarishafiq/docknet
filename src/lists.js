@@ -10,7 +10,7 @@ const GROUPS = {
   fix: ['ticket_edit', 'void', 'undo_weighing'],
   lists: ['lorry', 'party', 'product', 'driver', 'box', 'order', 'booking'],
   office: ['price', 'invoice', 'send'],
-  admin: ['config', 'scale', 'barrier', 'api_key', 'user_add', 'user_update', 'login'],
+  admin: ['config', 'scale', 'barrier', 'api_key', 'site', 'photos', 'user_add', 'user_update', 'login'],
 };
 const median = (list) => { const v = [...list].sort((a, b) => a - b), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
 const kg = (n) => (Math.round(n * 10) / 10).toLocaleString('en-US');
@@ -26,7 +26,7 @@ module.exports = (AppError) => ({
       CREATE INDEX IF NOT EXISTS tickets_plate ON tickets(plate);
       CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
       CREATE INDEX IF NOT EXISTS audit_ticket ON audit(ticket_id);`);
-    this.initOps(); this.initOffice();
+    this.initOps(); this.initOffice(); this.initSites();
     if (this.kv('lists')) return;
     this.tx(() => { // kali pertama: isi daripada tiket lama. Tiket itu sendiri tidak diubah.
       this.run(`INSERT OR IGNORE INTO lorries (plate,vehicle,party,auto) SELECT plate,vehicle,party,1 FROM tickets WHERE id IN (SELECT MAX(id) FROM tickets WHERE status<>'void' GROUP BY plate)`);
@@ -145,7 +145,7 @@ module.exports = (AppError) => ({
       const to = into ? into.name : name;
       let n = 0;
       for (const [t, c] of uses) { const r = Number(this.run(`UPDATE ${t} SET ${c}=? WHERE ${c}=? COLLATE NOCASE`, to, old.name).changes); if (t === 'tickets') n = r; }
-      if (into && kind === 'party') for (const c of ['address', 'phone', 'email']) if (!into[c] && old[c]) this.run(`UPDATE parties SET ${c}=? WHERE id=?`, old[c], into.id);
+      if (into && kind === 'party') for (const c of this.partyFields()) if (!into[c] && old[c]) this.run(`UPDATE parties SET ${c}=? WHERE id=?`, old[c], into.id);
       if (into) { this.run(`DELETE FROM ${table} WHERE id=?`, id); this.run(`UPDATE ${table} SET active=1,auto=0 WHERE id=?`, into.id); } else this.run(`UPDATE ${table} SET name=?,auto=0 WHERE id=?`, name, id);
       if (contact) this.setContact(to, contact);
       if (old.name !== to || !contact) this.audit(user.username, kind, null, { name: old.name, to, merge: !!into, tickets: n });
@@ -153,7 +153,7 @@ module.exports = (AppError) => ({
       return { ok: true };
     });
   },
-  setContact(name, c) { this.run('UPDATE parties SET address=?,phone=?,email=?,auto=0 WHERE name=?', c.address, c.phone, c.email, name); },
+  setContact(name, c) { const k = this.partyFields().filter((x) => c[x] !== undefined); this.run(`UPDATE parties SET ${k.map((x) => x + '=?').join(',')},auto=0 WHERE name=?`, ...k.map((x) => c[x]), name); },
   // Pasangan yang orang sudah sahkan memang berlainan, supaya tidak dicadangkan lagi.
   apart() { return this.kv('apart') || []; },
   keepBoth(kind, a, b) {
