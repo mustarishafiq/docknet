@@ -9,7 +9,7 @@ const ymd = (d) => d.toLocaleDateString('sv-SE');
 function monthRange(n) { const d = new Date(); return [ymd(new Date(d.getFullYear(), d.getMonth() + n, 1)), ymd(n ? new Date(d.getFullYear(), d.getMonth() + n + 1, 0) : d)]; }
 async function invoicesPage() {
   await needLists();
-  $('main').innerHTML = `<div class="head"><h1>${L('Invoices')}</h1>${chipset('it', [['list', L('Invoices')], ['new', L('To invoice')], ['price', L('Prices')]], itab)}</div><div id="pane" class="body"></div>`;
+  $('main').innerHTML = `<h1>${L('Invoices')}</h1>${tabs('it', [['list', L('Invoices')], ['new', L('To invoice')], ['price', L('Prices')]], itab)}<div id="pane" class="body"></div>`;
   $$('[data-it]').forEach((b) => { b.onclick = () => { itab = b.dataset.it; go('invoices'); }; });
   await ({ list: invoiceList, new: toInvoice, price: priceList })[itab]();
 }
@@ -20,9 +20,9 @@ async function invoiceList() {
     const r = await api(`invoices?status=${istat}&q=${encodeURIComponent(iq)}&offset=${offset}`); if (my !== seq || page !== 'invoices' || itab !== 'list') return;
     if (!$('#irows')) {
       $('#pane').innerHTML = `<div class="tiles t2x"><div class="tile t1"><span>${L('Customers owe you')}</span><b class="num">${cash(r.owed.n)}</b><span class="small ${r.owed.late ? 'red' : 'soft'}">${r.owed.late ? L('{0} overdue', cash(r.owed.late)) : L('Nothing overdue')}</span></div><div class="tile t2"><span>${L('You owe suppliers')}</span><b class="num">${cash(r.owing.n)}</b><span class="small ${r.owing.late ? 'red' : 'soft'}">${r.owing.late ? L('{0} overdue', cash(r.owing.late)) : L('Nothing overdue')}</span></div></div>
-        <section class="card body"><div class="head">${chipset('is', [['', L('All')], ['issued', L('Unpaid')], ['late', L('Overdue')], ['paid', L('Paid')], ['void', L('Voided')]], istat)}<input type="search" id="iq" class="sq" placeholder="${L('Invoice number or company')}" aria-label="${L('Search invoices')}" value="${esc(iq)}"></div><div class="trucks list" id="irows"></div><div class="acts"><button class="btn" id="imore" hidden>${L('Show more')}</button></div></section>
+        <section class="card body"><div class="fbar"><input type="search" id="iq" class="sq" placeholder="${L('Invoice number or company')}" aria-label="${L('Search invoices')}" value="${esc(iq)}">${pick('is', [['', L('All')], ['issued', L('Unpaid')], ['late', L('Overdue')], ['paid', L('Paid')], ['void', L('Voided')]], istat, 'Status')}</div><div class="trucks list" id="irows"></div><div class="acts"><button class="btn" id="imore" hidden>${svg('plus')}${L('Show more')}</button></div></section>
         <a class="btn" style="justify-self:start" download href="/api/export-invoices?from=${isoDay(-365)}&to=${today()}&lang=${lang}">${svg('download')}${L('Download CSV (last 12 months)')}</a>`;
-      $$('[data-is]').forEach((b) => { b.onclick = () => { istat = b.dataset.is; press('[data-is]', (x) => x === b); load().catch((e) => toast(e.message, true)); }; });
+      onPick('is', (v) => { istat = v; load().catch((e) => toast(e.message, true)); });
       $('#iq').oninput = (e) => { iq = e.target.value; clearTimeout(timer); timer = setTimeout(() => load().catch((x) => toast(x.message, true)), 250); };
       $('#irows').onclick = guard(async (e) => { const b = e.target.closest('[data-i]'); if (b) invoiceModal(await api('invoice?id=' + b.dataset.i)); });
       $('#imore').onclick = guard(() => load(true));
@@ -37,11 +37,11 @@ async function invoiceList() {
 async function toInvoice() {
   if (irange !== 'x') [ifrom, ito] = monthRange(irange === 'this' ? 0 : -1);
   const list = await api(`unbilled?type=${ity}&from=${ifrom}&to=${ito}`); if (page !== 'invoices' || itab !== 'new') return;
-  $('#pane').innerHTML = `<section class="card body"><div class="head">${seg('iy', [['dispatch', L('Sales')], ['receive', L('Purchases')]], ity)}${chipset('ir', [['this', L('This month')], ['last', L('Last month')], ['x', L('Date')]], irange)}</div>${irange === 'x' ? `<form class="filters" id="idate"><label>${L('From')}<input name="from" type="date" required value="${ifrom}"></label><label>${L('To')}<input name="to" type="date" required value="${ito}"></label></form>` : ''}
+  $('#pane').innerHTML = `<section class="card body"><div class="fbar">${pick('iy', [['dispatch', L('Sales')], ['receive', L('Purchases')]], ity, L('Type'))}${pick('ir', [['this', L('This month')], ['last', L('Last month')], ['x', L('Choose dates')]], irange, L('Period'))}</div>${irange === 'x' ? `<form class="filters" id="idate"><label>${L('From')}<input name="from" type="date" required value="${ifrom}"></label><label>${L('To')}<input name="to" type="date" required value="${ito}"></label></form>` : ''}
     <p class="soft">${ity === 'dispatch' ? L('Goods collected by customers that are not on an invoice yet.') : L('Goods delivered by suppliers that are not on a statement yet.')}</p>
     <div class="trucks">${list.map((g, i) => `<button type="button" class="row inv" data-g="${i}" ${g.party ? '' : 'disabled'}><span class="ava c${i % 5}" aria-hidden="true">${esc(g.party ? initials(g.party) : '?')}</span><span class="mid"><b class="cut">${esc(g.party || L('No company on the ticket'))}</b><small>${N(g.count, '1 load', '{0} loads')}, ${tonnes(g.net)}</small></span><span class="r"><b class="num">${cash(g.amount)}</b>${g.missing ? `<span class="tag wait">${N(g.missing, '1 without a price', '{0} without a price')}</span>` : ''}</span></button>`).join('') || `<p class="empty">${L('Everything in this period is already invoiced.')}</p>`}</div></section>`;
-  $$('[data-iy]').forEach((b) => { b.onclick = () => { ity = b.dataset.iy; go('invoices'); }; });
-  $$('[data-ir]').forEach((b) => { b.onclick = () => { irange = b.dataset.ir; go('invoices'); }; });
+  onPick('iy', (v) => { ity = v; go('invoices'); });
+  onPick('ir', (v) => { irange = v; go('invoices'); });
   if ($('#idate')) $('#idate').onchange = (e) => { const f = e.currentTarget; if (f.checkValidity()) { ifrom = f.from.value; ito = f.to.value; go('invoices'); } };
   $$('[data-g]').forEach((b) => { b.onclick = guard(() => makeInvoice(list[+b.dataset.g].party)); });
 }

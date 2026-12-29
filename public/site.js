@@ -4,7 +4,6 @@ let orders = [], queue = [], qday = today(), qsite = null, ostat = 'open', oq = 
 const hm = (t) => new Date(t).toLocaleTimeString(LOC, { hour: 'numeric', minute: '2-digit' });
 const isoDay = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString('sv-SE'); };
 const dayOf = (s) => new Date(s + 'T00:00');
-const chipset = (name, list, cur) => `<div class="chips">${list.map(([k, v]) => `<button type="button" data-${name}="${esc(k)}" aria-pressed="${k === cur}">${esc(v)}</button>`).join('')}</div>`;
 const opts = (id, list) => `<datalist id="${id}">${list.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`;
 const onNames = (k) => lists[k].filter((x) => x.active).map((x) => x.name);
 const nameLists = () => opts('n-party', onNames('party')) + opts('n-product', onNames('product')) + opts('n-driver', drivers.filter((d) => d.active).map((d) => d.name)) + opts('n-plate', lists.lorries.filter((l) => l.active).slice(0, 300).map((l) => l.plate));
@@ -14,7 +13,7 @@ const formOf = (f) => { const v = values(f); $$('input[type=checkbox]', f).forEa
 
 // ---------- skrin timbang ----------
 function weighTools() {
-  $$('[data-scale]').forEach((b) => { b.onclick = () => { if (+b.dataset.scale === scaleId) return; scaleId = +b.dataset.scale; localStorage.setItem('scale', scaleId); keepForm(); connect(); go('weigh'); }; });
+  onPick('scale', (v) => { scaleId = +v; localStorage.setItem('scale', scaleId); keepForm(); connect(); go('weigh'); });
   if ($('#barrier')) $('#barrier').onclick = guard(async () => { await api('barrier', { scale: scaleId }); toast(L('Barrier opened')); });
   if ($('#allq')) $('#allq').onclick = () => go('queue');
   if ($('#qrows')) $('#qrows').onclick = guard(async (e) => {
@@ -79,18 +78,17 @@ const mins = (t) => +t.slice(0, 2) * 60 + +t.slice(3), clock = (n) => `${String(
 async function queuePage() {
   await needLists();
   if (qsite == null || !sites().includes(qsite)) qsite = scaleNow().site || '';
-  const near = [[isoDay(0), L('Today')], [isoDay(1), L('Tomorrow')], [isoDay(2), dm(dayOf(isoDay(2)), { weekday: 'short', day: 'numeric', month: 'short' })]];
+  const near = qday === isoDay(0) ? L('Today') : qday === isoDay(1) ? L('Tomorrow') : dm(dayOf(qday), { weekday: 'long', day: 'numeric', month: 'short' });
   const load = async (first) => {
     const r = await api(`bookings?day=${qday}&site=${encodeURIComponent(qsite)}`);
     if (page !== 'queue') return;
     if (first) {
-      $('main').innerHTML = `<div class="head"><h1>${L('Queue')}</h1><div class="acts"><button class="btn" id="book">${svg('queue')}${L('Book a time')}</button><button class="btn pri" id="came">${svg('plus')}${L('Lorry arrived')}</button></div></div>
-        ${sites().length > 1 ? chipset('site', sites().map((s) => [s, s || L('Main site')]), qsite) : ''}
+      $('main').innerHTML = `<div class="head"><h1>${L('Queue')}</h1>${sites().length > 1 ? pick('site', sites().map((s) => [s, s || L('Main site')]), qsite, L('Branch')) : ''}<div class="acts"><button class="btn" id="book">${svg('queue')}${L('Book a time')}</button><button class="btn pri" id="came">${svg('plus')}${L('Lorry arrived')}</button></div></div>
         <section class="card body"><div class="head"><h2>${L('Waiting now')}</h2><span class="n" id="qn"></span></div><div class="qwait list" id="qwait"></div></section>
-        <section class="body"><div class="head"><h2>${L('Time slots')}</h2><div class="acts dayrow">${chipset('day', near, qday)}<input type="date" id="qdate" value="${qday}" aria-label="${L('Date')}"></div></div><div class="slots list" id="slots"></div></section>`;
+        <section class="body"><div class="head"><h2>${L('Time slots')} <small class="soft">${near}</small></h2><div class="step"><button type="button" class="btn" data-day="-1" aria-label="${L('Previous day')}">${svg('left')}</button><input type="date" id="qdate" value="${qday}" aria-label="${L('Date')}"><button type="button" class="btn" data-day="1" aria-label="${L('Next day')}">${svg('right')}</button></div></div><div class="slots list" id="slots"></div></section>`;
       $('#book').onclick = () => bookModal(); $('#came').onclick = () => bookModal(null, { arrived: true });
-      $$('[data-site]').forEach((b) => { b.onclick = () => { qsite = b.dataset.site; go('queue'); }; });
-      $$('[data-day]').forEach((b) => { b.onclick = () => { qday = b.dataset.day; go('queue'); }; });
+      onPick('site', (v) => { qsite = v; go('queue'); });
+      $$('[data-day]').forEach((b) => { b.onclick = () => { const d = dayOf(qday); d.setDate(d.getDate() + +b.dataset.day); qday = d.toLocaleDateString('sv-SE'); go('queue'); }; });
       $('#qdate').onchange = (e) => { if (e.target.value) { qday = e.target.value; go('queue'); } };
       $('main').onclick = null;
     }
@@ -101,7 +99,7 @@ async function queuePage() {
     for (let t = Math.floor(mins(from) / m) * m; t < mins(to); t += m) slots.push({ t, name: clock(t), end: clock(Math.min(t + m, 1440)), items: list.filter((b) => b.time && Math.floor(mins(b.time) / m) * m === t) });
     const inside = new Set(slots.flatMap((s) => s.items)), other = list.filter((b) => !inside.has(b)), past = qday === today() ? new Date().getHours() * 60 + new Date().getMinutes() : qday < today() ? 9999 : -1;
     if (other.length) slots.push({ t: 'x', items: other });
-    sync($('#slots'), slots, (s) => s.t, (s) => { const over = s.t !== 'x' && s.t + m <= past, full = s.items.length >= max; return `<div class="slot ${over ? 'past' : ''} ${full && s.t !== 'x' ? 'packed' : ''}"><div class="head"><b class="num">${s.t === 'x' ? L('Without a set time') : `${s.name} – ${s.end}`}</b>${s.t === 'x' ? '' : `<small>${full ? L('Full') : L('{0} of {1}', s.items.length, max)}</small>`}</div>${s.t === 'x' ? '' : `<div class="fill" aria-hidden="true">${Array.from({ length: Math.min(max, 12) }, (_, i) => `<i class="${i < s.items.length ? 'on' : ''}"></i>`).join('')}</div>`}
+    sync($('#slots'), slots, (s) => s.t, (s) => { const over = s.t !== 'x' && s.t + m <= past, full = s.items.length >= max; return `<div class="slot ${over ? 'past' : ''} ${full && s.t !== 'x' ? 'packed' : ''}"><div class="head"><b class="num">${s.t === 'x' ? L('Without a set time') : `${s.name} – ${s.end}`}</b>${s.t === 'x' ? '' : `<small>${full ? L('Full') : `${s.items.length}/${max}`}</small>`}</div>${s.t === 'x' ? '' : `<div class="fill" aria-hidden="true">${Array.from({ length: Math.min(max, 12) }, (_, i) => `<i class="${i < s.items.length ? 'on' : ''}"></i>`).join('')}</div>`}
       <div class="plates">${s.items.map((b) => `<button type="button" class="pl ${b.status}" data-b="${b.id}">${esc(b.plate)}</button>`).join('')}${s.t === 'x' || over ? '' : `<button type="button" class="pl add" data-add="${s.name}" aria-label="${L('Book {0}', s.name)}">${svg('plus')}</button>`}</div></div>`; }, `<p class="empty full">${L('No time slots. Set the opening hours in Settings.')}</p>`);
     const all = [...r.queue, ...r.day];
     $('main').onclick = (e) => {
@@ -115,13 +113,13 @@ async function queuePage() {
 }
 function bookModal(b, o = {}) {
   const now = !!o.arrived, open = !b || b.status === 'booked', v = b || { vehicle: 'lori', type: 'receive', day: qday < today() ? today() : qday, time: o.time || '' }, list = orders.filter((x) => x.status === 'open');
-  const info = b && !open ? `<dl>${[[L('Company'), b.party], [L('Product'), b.product], [L('Driver'), b.driver], [L('Order'), b.order_no], [L('Booked for'), `${dm(dayOf(b.day))} ${b.time}`.trim()], [L('Arrived'), b.arrived_at && hm(b.arrived_at)], [L('Ticket'), b.ticket_no], [L('Notes'), b.notes]].filter((x) => x[1]).map(([k, x]) => `<dt>${k}</dt><dd>${esc(x)}</dd>`).join('')}</dl>` : '';
+  const info = b ? `<dl>${[[L('Company'), b.party], [L('Product'), b.product], [L('Driver'), b.driver], [L('Order'), b.order_no], [L('Booked for'), `${dm(dayOf(b.day))}${b.time ? `, ${b.time}` : ''}`], [L('Arrived'), b.arrived_at && hm(b.arrived_at)], [L('Ticket'), b.ticket_no], [L('Notes'), b.notes]].filter((x) => x[1]).map(([k, x]) => `<dt>${k}</dt><dd>${esc(x)}</dd>`).join('')}</dl>` : '';
   const m = modal(b ? b.plate : now ? L('Lorry arrived') : L('Book a time'), `${b ? `<div class="head"><span class="soft">${esc([VEHICLE[b.vehicle], TYPE[b.type]].join(', '))}${b.no ? `, ${L('number {0}', b.no)}` : ''}</span>${qtag(b.status)}</div>` : ''}${info}
-    ${open ? `<form id="bf">${b ? '' : `<label>${L('Plate number')}<input class="plq" name="plate" required maxlength="20" list="n-plate" autocapitalize="characters" autocomplete="off"></label>`}${now ? '' : `<div class="grid"><label>${L('Date')}<input type="date" name="day" required min="${today()}" value="${v.day}"></label><label>${L('Time')}<input type="time" name="time" value="${v.time}"></label></div>`}
+    ${b ? `<div class="acts">${b.status === 'booked' ? `<button class="btn pri" data-act="arrived">${svg('check')}${L('Lorry arrived')}</button>` : ''}${b.status === 'called' || b.status === 'cancelled' ? `<button class="btn" data-act="back">${svg('undo')}${b.status === 'called' ? L('Back to waiting') : L('Restore')}</button>` : ''}${['booked', 'waiting', 'called'].includes(b.status) ? `<button class="btn red" data-act="cancel">${svg('ban')}${L('Cancel')}</button>` : ''}${b.ticket_id ? `<button class="btn" id="bt">${svg('records')}${L('View ticket')}</button>` : ''}</div>` : ''}
+    ${open ? `${b ? `<details><summary>${L('Change the booking')}</summary>` : ''}<form id="bf">${b ? '' : `<label>${L('Plate number')}<input class="plq" name="plate" required maxlength="20" list="n-plate" autocapitalize="characters" autocomplete="off"></label>`}${now ? '' : `<div class="grid"><label>${L('Date')}<input type="date" name="day" required min="${today()}" value="${v.day}"></label><label>${L('Time')}<input type="time" name="time" value="${v.time}"></label></div>`}
       ${seg('bt', Object.entries(TYPE), v.type)}${mods.orders && list.length ? `<label>${L('Order')}<select name="order_id"><option value="">${L('No order')}</option>${list.map((x) => `<option value="${x.id}" ${x.id === v.order_id ? 'selected' : ''}>${esc([x.no, x.party, x.product].filter(Boolean).join(', '))}</option>`).join('')}</select></label>` : ''}
-      <div class="grid tight"><label>${L('Vehicle')}<select name="vehicle">${Object.entries(VEHICLE).map(([k, x]) => `<option value="${k}" ${v.vehicle === k ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label>${L('Company')}<input name="party" list="n-party" maxlength="80" value="${esc(v.party || '')}"></label><label>${L('Product')}<input name="product" list="n-product" maxlength="80" value="${esc(v.product || '')}"></label><label>${L('Driver')}<input name="driver" list="n-driver" maxlength="80" value="${esc(v.driver || '')}"></label><label class="full">${L('Notes')}<input name="notes" maxlength="240" value="${esc(v.notes || '')}"></label></div>${nameLists()}
-      <button class="btn ${b ? '' : 'pri'} save">${svg(b ? 'check' : now ? 'plus' : 'queue')}${b ? L('Save') : now ? L('Add to the queue') : L('Book')}</button></form>` : ''}
-    ${b ? `<div class="acts">${b.status === 'booked' ? `<button class="btn pri" data-act="arrived">${svg('check')}${L('Lorry arrived')}</button>` : ''}${b.status === 'called' || b.status === 'cancelled' ? `<button class="btn" data-act="back">${svg('undo')}${b.status === 'called' ? L('Back to waiting') : L('Restore')}</button>` : ''}${['booked', 'waiting', 'called'].includes(b.status) ? `<button class="btn red" data-act="cancel">${svg('ban')}${L('Cancel')}</button>` : ''}${b.ticket_id ? `<button class="btn" id="bt">${svg('records')}${L('View ticket')}</button>` : ''}</div>` : ''}`);
+      <div class="grid tight"><label class="wide">${L('Company')}<input name="party" list="n-party" maxlength="80" value="${esc(v.party || '')}"></label><label>${L('Product')}<input name="product" list="n-product" maxlength="80" value="${esc(v.product || '')}"></label><label>${L('Vehicle')}<select name="vehicle">${Object.entries(VEHICLE).map(([k, x]) => `<option value="${k}" ${v.vehicle === k ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label>${L('Driver')}<input name="driver" list="n-driver" maxlength="80" value="${esc(v.driver || '')}"></label><label class="full">${L('Notes')}<input name="notes" maxlength="240" value="${esc(v.notes || '')}"></label></div>${nameLists()}
+      <button class="btn ${b ? '' : 'pri'} save">${svg(b ? 'check' : now ? 'plus' : 'queue')}${b ? L('Save') : now ? L('Add to the queue') : L('Book')}</button></form>${b ? '</details>' : ''}` : ''}`);
   let ty = v.type; $$('[data-bt]', m).forEach((x) => { x.onclick = () => { ty = x.dataset.bt; press('.modal [data-bt]', (y) => y === x); }; });
   const f = $('#bf', m), done = async (msg) => { closeModal(); toast(msg); await go(page); };
   if (f) {
@@ -141,7 +139,7 @@ function bookModal(b, o = {}) {
 // ---------- pesanan (PO/DO) ----------
 async function ordersPage() {
   await needLists();
-  $('main').innerHTML = `<div class="head"><h1>${L('Orders')}</h1>${me.role === 'admin' ? `<button class="btn pri" id="oadd">${svg('plus')}${L('Add order')}</button>` : ''}</div><div class="head">${chipset('os', [['open', L('Open')], ['closed', L('Closed')], ['', L('All')]], ostat)}<input type="search" id="oq" class="sq" placeholder="${L('Order number, company, product')}" aria-label="${L('Search orders')}" value="${esc(oq)}"></div><div class="people list" id="olist"></div>`;
+  $('main').innerHTML = `<div class="head"><h1>${L('Orders')}</h1>${me.role === 'admin' ? `<button class="btn pri" id="oadd">${svg('plus')}${L('Add order')}</button>` : ''}</div><div class="fbar"><input type="search" id="oq" class="sq" placeholder="${L('Order number, company, product')}" aria-label="${L('Search orders')}" value="${esc(oq)}">${pick('os', [['open', L('Open')], ['closed', L('Closed')], ['', L('All')]], ostat, 'Status')}</div><div class="people list" id="olist"></div>`;
   let seq = 0, timer, list = [];
   const load = async () => {
     const my = ++seq; const r = await api(`orders?status=${ostat}&q=${encodeURIComponent(oq)}`); if (my !== seq || page !== 'orders') return; list = r;
@@ -149,7 +147,7 @@ async function ordersPage() {
       `<p class="empty full">${oq ? L('Nothing matches this search.') : L('No orders here. Add an order to follow how much has been delivered.')}</p>`);
   };
   $('#olist').onclick = guard(async (e) => { const b = e.target.closest('[data-o]'); if (b) await orderModal(+b.dataset.o); });
-  $$('[data-os]').forEach((b) => { b.onclick = () => { ostat = b.dataset.os; press('[data-os]', (x) => x === b); load().catch((x) => toast(x.message, true)); }; });
+  onPick('os', (v) => { ostat = v; load().catch((x) => toast(x.message, true)); });
   $('#oq').oninput = (e) => { oq = e.target.value; clearTimeout(timer); timer = setTimeout(() => load().catch((x) => toast(x.message, true)), 250); };
   if ($('#oadd')) $('#oadd').onclick = () => orderForm();
   await load();
@@ -161,10 +159,10 @@ function orderForm(o) {
 }
 async function orderModal(id) {
   const o = await api('order?id=' + id), admin = me.role === 'admin', d = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
-  const m = modal(o.no, `<div class="calc"><div><span class="soft small">${L('Ordered')}</span><b class="num">${tonnes(o.qty)}</b></div><div><span class="soft small">${o.type === 'receive' ? L('Received') : L('Dispatched')}</span><b class="num">${tonnes(o.done)}</b></div><div><span class="soft small">${o.left < 0 ? L('Over') : L('Balance')}</span><b class="num">${tonnes(Math.abs(o.left))}</b></div></div>
+  const m = modal(o.no, `<div class="calc"><div><span class="soft small">${L('Ordered')}</span><b class="num">${tonnes(o.qty)}</b></div><div><span class="soft small">${o.type === 'receive' ? L('Received') : L('Dispatched')}</span><b class="num">${tonnes(o.done)}</b></div><div><span class="soft small">${o.left < 0 ? L('Over') : L('Balance')}</span><b class="num ${o.left < 0 ? 'amber' : ''}">${tonnes(Math.abs(o.left))}</b></div></div>
     <dl>${d(L('Purpose'), TYPE[o.type])}${d(L('Company'), esc(o.party))}${d(L('Product'), esc(o.product))}${d(L('Price per tonne'), o.price != null && cash(o.price))}${d(L('Notes'), esc(o.notes))}</dl>
-    <div class="body"><h3>${L('Loads')}</h3><div class="trucks">${o.tickets.map((t) => `<button class="row" data-tk="${t.id}"><b class="cut">${esc(t.plate)}</b><b class="r num">${t.net == null ? tag(t.status) : kg(t.net) + ' kg'}</b><span class="small soft cut">${esc(t.ticket_no)}</span><span class="r small soft">${when(t.out_at || t.in_at)}</span></button>`).join('') || `<p class="empty">${L('No tickets yet. Choose this order when a lorry is weighed in.')}</p>`}</div></div>
-    ${admin ? `<div class="acts">${o.tickets.length ? '' : `<button class="btn red" id="odel">${svg('trash')}${L('Delete')}</button>`}<button class="btn" id="oend">${svg(o.status === 'open' ? 'check' : 'undo')}${o.status === 'open' ? L('Close order') : L('Reopen')}</button><button class="btn pri" id="oedit">${svg('fix')}${L('Edit')}</button></div>` : ''}`);
+    ${admin ? `<div class="acts">${o.tickets.length ? '' : `<button class="btn red" id="odel">${svg('trash')}${L('Delete')}</button>`}<button class="btn" id="oend">${svg(o.status === 'open' ? 'check' : 'undo')}${o.status === 'open' ? L('Close order') : L('Reopen')}</button><button class="btn pri" id="oedit">${svg('fix')}${L('Edit')}</button></div>` : ''}
+    <div class="body"><h3>${L('Loads')}</h3><div class="trucks">${o.tickets.map((t) => `<button class="row" data-tk="${t.id}"><b class="cut">${esc(t.plate)}</b><b class="r num">${t.net == null ? tag(t.status) : kg(t.net) + ' kg'}</b><span class="small soft cut">${esc(t.ticket_no)}</span><span class="r small soft">${when(t.out_at || t.in_at)}</span></button>`).join('') || `<p class="empty">${L('No tickets yet. Choose this order when a lorry is weighed in.')}</p>`}</div></div>`);
   $$('[data-tk]', m).forEach((b) => { b.onclick = guard(() => showTicket(+b.dataset.tk)); });
   if (!admin) return;
   const send = async (x) => { await api('order', { id, ...x }); closeModal(); toast(L('List updated')); await go(page); };
