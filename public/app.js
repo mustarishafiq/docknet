@@ -1,0 +1,833 @@
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const kg = (n) => (n == null ? '–' : Number(n).toLocaleString('en-MY', { maximumFractionDigits: 3 }));
+const when2 = (t) => when(t).split(', ').map((x) => `<span class="nw">${x}</span>`).join(' ');
+const when = (t) => (t ? new Date(t).toLocaleString(LOC, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '–');
+const full = (t) => (t ? new Date(t).toLocaleString(LOC, { dateStyle: 'medium', timeStyle: 'short' }) : '–');
+const today = () => new Date().toLocaleDateString('sv-SE');
+const { L, N, TR, lang } = I18N;
+document.documentElement.lang = lang;
+const LOC = lang === 'ms' ? 'ms-MY' : 'en-MY';
+const SIZE = (z) => ({ '20 kaki': L('20 ft'), '40 kaki': L('40 ft'), 'Tank ISO': L('ISO tank') }[z] || z);
+const TYPE = { receive: L('Delivery'), dispatch: L('Collection') };
+const VEHICLE = { lori: L('Lorry'), container: L('Trailer'), tank: L('Tanker') };
+const KIND = { trailer: L('Chassis'), container: L('Container') };
+const STATE = { empty: L('Empty'), full: L('Loaded') };
+const STATUS = { open: [L('On site'), 'wait'], closed: [L('Completed'), 'ok'], void: [L('Voided'), ''] };
+const SOURCE = { serial: 'Indicator', tcp: 'Indicator', sim: L('Simulated'), manual: 'Manual' };
+const tag = (s) => `<span class="tag ${STATUS[s][1]}">${STATUS[s][0]}</span>`;
+
+let me, company, system, live = { status: 'offline' }, stream, page = 'weigh', busy = false;
+let type = 'receive', vehicle = 'lori', units = [], picked = null, open = [], pageTimer;
+
+async function api(path, body) {
+  let r;
+  try {
+    r = await fetch('/api/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  } catch { throw new Error(L("Can't reach the server")); }
+  const j = await r.json();
+  if (!r.ok) {
+    if (j.code === 'auth') start();
+    throw Object.assign(new Error(TR(j.error)), { code: j.code });
+  }
+  return j;
+}
+let toastTimer;
+function toast(msg, bad) {
+  const t = $('#toast');
+  t.textContent = msg; t.className = 'show' + (bad ? ' bad' : '');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = ''; }, bad ? 6000 : 3500);
+}
+const guard = (fn) => async (e) => {
+  e?.preventDefault?.();
+  if (busy) return;
+  const b = e?.submitter || (e?.currentTarget?.tagName === 'BUTTON' ? e.currentTarget : null);
+  busy = true; b?.classList.add('load');
+  try { await fn(e); } catch (err) { toast(err.message, true); } finally { busy = false; b?.classList.remove('load'); paint(); }
+};
+const calm = matchMedia('(prefers-reduced-motion: reduce)'), wide = matchMedia('(min-width:1100px)');
+const wait = (ms) => new Promise((ok) => setTimeout(ok, calm.matches ? 0 : ms));
+const OUT = 'cubic-bezier(.22,1,.36,1)', IN = 'cubic-bezier(.5,0,.8,.3)';
+const anim = (el, frames, duration, o) => el.animate(frames, { duration: calm.matches ? 1 : duration, easing: OUT, fill: 'backwards', ...o, ...(calm.matches ? { delay: 0 } : {}) });
+async function ticked(b) { if (!b) return; b.classList.remove('load'); b.classList.add('done'); await wait(480); b.classList.remove('done'); }
+// Senarai berkunci: item baharu masuk, item lama keluar, selebihnya bergerak ke tempat baharu.
+function sync(box, items, key, html, none) {
+  const kids = () => [...box.children].filter((x) => x.dataset.k && !x.dataset.out);
+  const old = new Map(kids().map((x) => [x.dataset.k, x])), at = new Map([...old].map(([k, x]) => [k, x.getBoundingClientRect()]));
+  const home = box.getBoundingClientRect(), first = !old.size, seen = new Set(), fresh = [];
+  $$('.empty', box).forEach((x) => x.remove());
+  items.forEach((it, i) => {
+    const k = String(key(it)), h = html(it); seen.add(k);
+    let x = old.get(k);
+    if (!x || x.h !== h) {
+      const t = document.createElement('template'); t.innerHTML = h.trim();
+      const y = t.content.firstElementChild; y.dataset.k = k; y.h = h;
+      if (x) x.replaceWith(y); else fresh.push(y);
+      x = y;
+    }
+    const ref = kids()[i]; if (ref !== x) box.insertBefore(x, ref || null);
+  });
+  for (const [k, x] of old) {
+    if (seen.has(k)) continue;
+    const b = at.get(k); x.dataset.out = 1; x.inert = true;
+    Object.assign(x.style, { position: 'absolute', margin: 0, left: b.left - home.left + 'px', top: b.top - home.top + 'px', width: b.width + 'px', height: b.height + 'px', pointerEvents: 'none' });
+    box.append(x); anim(x, [{ opacity: 1 }, { opacity: 0, transform: 'translateX(40px) scale(.97)' }], 260, { easing: IN, fill: 'forwards' }).finished.then(() => x.remove(), () => x.remove());
+  }
+  if (!items.length) box.insertAdjacentHTML('beforeend', none);
+  for (const x of kids()) { const a = at.get(x.dataset.k); if (!a) continue; const b = x.getBoundingClientRect(); if (a.left !== b.left || a.top !== b.top) anim(x, [{ transform: `translate(${a.left - b.left}px,${a.top - b.top}px)` }, { transform: 'none' }], 400); }
+  fresh.forEach((x, i) => anim(x, [{ opacity: 0, transform: `translateY(${first ? 16 : -12}px)` }, { opacity: 1, transform: 'none' }], 420, { delay: first ? 80 + Math.min(i, 9) * 45 : 120 }));
+}
+const values = (f) => Object.fromEntries(new FormData(f));
+
+// Panel dari bawah pada telefon dan tablet: boleh ditarik ke bawah untuk tutup.
+function draggable(el, close) {
+  let y0 = null, y = 0, t0 = 0;
+  el.addEventListener('pointerdown', (e) => { if (wide.matches || !e.target.closest('.grab') || e.target.closest('button')) return; y0 = e.clientY; y = 0; t0 = e.timeStamp; el.classList.add('drag'); el.setPointerCapture(e.pointerId); });
+  el.addEventListener('pointermove', (e) => { if (y0 == null) return; y = Math.max(-8, e.clientY - y0); el.style.translate = `0 ${y}px`; });
+  const end = (e) => {
+    if (y0 == null) return;
+    const fast = y / Math.max(1, e.timeStamp - t0) > 0.6; y0 = null; el.classList.remove('drag');
+    if (y > 110 || (fast && y > 30)) close(); else el.style.translate = '';
+  };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+}
+let returnFocus;
+function modal(title, html) {
+  const old = $('.shade:not(.bye)');
+  if (!old) returnFocus = document.activeElement;
+  const d = document.createElement('div');
+  d.className = 'shade' + (old ? ' swap' : '');
+  d.innerHTML = `<section class="modal box" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="head grab"><h2>${esc(title)}</h2><button class="x" aria-label="${L('Close')}">×</button></div>${html}</section>`;
+  old?.remove(); $('#layer').append(d); document.body.classList.add('lock');
+  $('.x', d).onclick = closeModal;
+  d.onmousedown = (e) => { if (e.target === d) closeModal(); };
+  const m = $('.modal', d);
+  draggable(m, closeModal);
+  (wide.matches && $('input, textarea', m) || $('.x', d)).focus({ preventScroll: true });
+  return m;
+}
+function closeModal() {
+  const d = $('.shade:not(.bye)');
+  if (!d) return;
+  d.classList.add('bye'); d.inert = true; d.firstChild.classList.remove('modal'); // tidak lagi dikira sebagai modal terbuka
+  setTimeout(() => d.remove(), calm.matches ? 0 : 280);
+  if (!$('#app').classList.contains('open')) document.body.classList.remove('lock');
+  returnFocus?.isConnected && returnFocus.focus({ preventScroll: true });
+}
+let panelFocus;
+function openPanel() {
+  if (wide.matches || !$('#work')) return;
+  panelFocus = document.activeElement;
+  $('#app').classList.add('open'); document.body.classList.add('lock');
+  $('main').inert = true; $('.side').inert = true; $('#panel').inert = false;
+  $('#closep').focus({ preventScroll: true });
+}
+function closePanel() {
+  const a = $('#app'), was = a.classList.contains('open');
+  a.classList.remove('open');
+  if (!$('.modal')) document.body.classList.remove('lock');
+  if (!$('#panel')) return;
+  $('#panel').style.translate = ''; $('#panel').inert = !wide.matches; $('main').inert = false; $('.side').inert = false;
+  if (was && panelFocus?.isConnected) panelFocus.focus({ preventScroll: true });
+}
+wide.addEventListener('change', () => { closePanel(); markNav(); });
+addEventListener('keydown', (e) => {
+  const m = $('.modal');
+  if (!m) { if (e.key === 'Escape') closePanel(); return; }
+  if (e.key === 'Escape') return closeModal();
+  if (e.key !== 'Tab') return;
+  const f = $$('button,input,textarea,select,a', m).filter((x) => !x.disabled);
+  if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f.at(-1).focus(); }
+  else if (!e.shiftKey && document.activeElement === f.at(-1)) { e.preventDefault(); f[0].focus(); }
+});
+
+// ---------- ilustrasi ----------
+const WIDE = { kontena: 1031, kepala: 511, badan: 1028, lori: 724, tank: 1020, dua: 1034 };
+function rigName(v, list) {
+  if (v !== 'container') return v;
+  const n = list.filter((u) => u.kind === 'container').length, body = list.find((u) => u.kind === 'trailer');
+  return n > 1 ? 'dua' : n || body?.state === 'full' ? 'kontena' : body ? 'badan' : 'kepala';
+}
+const SCENE = '<div class="scene" aria-hidden="true"><div class="photo"></div><img class="truck" src="lori.webp" alt="" style="--n:724"></div>';
+const PIC = { lori: 'lori', container: 'kontena', tank: 'tank' };
+const mini = (v) => `<span class="mini"><img src="${PIC[v]}.webp" alt=""></span>`;
+const ICON = {
+  weigh: '<path d="M5 20h14L16.500 9h-9zM12 9V5m-3 0h6"/>', summary: '<path d="M4 20V11M10 20V4M16 20v-7M21 20H2"/>',
+  yard: '<path d="M3 7h18v10H3zM7.500 10.500v3M12 10.500v3M16.500 10.500v3"/>',
+  drivers: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>', more: '<path d="M5 7h14M5 12h14M5 17h14"/>', out: '<path d="M14 4H5v16h9M10 12h11M17 8l4 4-4 4"/>',
+  records: '<path d="M6 3h9l4 4v14H6zM9 11h7M9 15h7"/>', settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+};
+
+// ---------- log masuk ----------
+const LANGS = () => `<div class="seg lang" role="group" aria-label="Language / Bahasa">${[['en', 'English'], ['ms', 'Melayu']].map(([k, v]) => `<button type="button" data-lang="${k}" lang="${k}" aria-pressed="${k === lang}">${v}</button>`).join('')}</div>`;
+document.addEventListener('click', (e) => { // tukar bahasa: muat semula dan kekal di halaman yang sama
+  const k = e.target.closest('[data-lang]')?.dataset.lang; if (!k || k === lang) return;
+  localStorage.setItem('lang', k); if (me) sessionStorage.setItem('page', page); keepForm(); location.reload();
+});
+function keepForm() { const f = $('#work'); if (f && (norm(f.plate.value) || f.party?.value)) sessionStorage.setItem('form', JSON.stringify({ v: values(f), type, vehicle, units: picked ? null : units })); }
+function refill() {
+  const k = JSON.parse(sessionStorage.getItem('form') || 'null'), f = $('#work'); sessionStorage.removeItem('form'); if (!k) return;
+  f.plate.value = k.v.plate; match();
+  if (!picked && k.units) { ({ type, vehicle, units } = k); rest(); }
+  for (const n in k.v) if (f[n]) { if (n === 'driver_off') f[n].checked = true; else f[n].value = k.v[n]; }
+  driverInfo(); paint();
+}
+async function start() {
+  stream?.close(); stream = null; clearInterval(pageTimer); closeModal(); $('#app').classList.remove('open'); document.body.classList.remove('lock');
+  const r = await api('me');
+  me = r.user; company = r.company; system = r.system; document.title = system;
+  if (me) { shell(); connect(); const p = sessionStorage.getItem('page'); sessionStorage.removeItem('page'); return go(PAGES().some(([k]) => k === p) ? p : 'weigh'); }
+  $('#app').className = '';
+  $('#app').innerHTML = `<div class="login"><div class="stage" data-s="">${SCENE}<div class="read"><h1>${L('Weigh it right,')}<br>${L('record it instantly.')}</h1><p>${L('Weights go straight from the indicator to the ticket.')}</p></div></div><form>
+    <div class="head"><img src="icon.svg" width="52" alt="">${LANGS()}</div><div><h1>${r.setup ? L('Create the admin account') : L('Log in to {0}', esc(system))}</h1>
+    <p class="soft">${r.setup ? L('This first account manages settings and other users.') : company === 'Your Company' ? L('Weighbridge system') : esc(company)}</p></div>
+    ${r.setup ? '<label>' + L('Name') + '<input name="name" required autocomplete="name"></label>' : ''}
+    <label>Username<input name="username" required autocapitalize="none" autocomplete="username"></label>
+    <label>Password<input name="password" type="password" required ${r.setup ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"'}>${r.setup ? '<small>' + L('At least 8 characters') + '</small>' : ''}</label>
+    <button class="btn pri save">${r.setup ? L('Create account') : L('Log in')}</button></form></div>`;
+  setTimeout(() => $('.login .truck')?.classList.add('on'), 60);
+  $('form').onsubmit = guard(async (e) => { await api(r.setup ? 'setup' : 'login', values(e.target)); await start(); });
+}
+const PAGES = () => [['weigh', L('Weigh')], ['yard', 'Yard'], ['drivers', L('Drivers')], ['records', L('Records')], ['summary', L('Summary')], ...(me.role === 'admin' ? [['settings', L('Settings')]] : [])];
+const brand = () => `<b>${esc(system)}</b>${company === 'Your Company' ? '' : `<small>${esc(company)}</small>`}`;
+const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
+function shell() {
+  const logout = guard(async () => { await api('logout', {}); await start(); });
+  $('#app').className = 'in';
+  $('#app').innerHTML = `<header class="side"><div class="brand"><img src="icon.svg" alt=""><span>${brand()}</span></div>
+    <nav aria-label="${L('Main menu')}"><i class="ind"></i>${PAGES().map(([k, v], i) => `<button data-p="${k}" ${i > 3 ? 'class="dx"' : ''}>${svg(k)}<span>${v}</span></button>`).join('')}<button id="more-nav">${svg('more')}<span>${L('More')}</span></button></nav>
+    <div class="low">${LANGS()}<div class="who"><span class="ava" aria-hidden="true">${esc(me.name[0].toUpperCase())}</span><div><b>${esc(me.name)}</b><button class="link small">${L('Log out')}</button></div></div></div></header><main></main><div id="pdim"></div><aside id="panel" class="box" aria-label="${L('Weighing form')}"></aside>`;
+  $$('nav [data-p]').forEach((b) => { b.onclick = () => go(b.dataset.p); });
+  $('.who button').onclick = logout;
+  $('#more-nav').onclick = () => {
+    const m = modal(me.name, `<div class="menu">${PAGES().slice(4).map(([k, v]) => `<button data-m="${k}">${svg(k)}${v}</button>`).join('')}<button id="bye">${svg('out')}${L('Log out')}</button></div>${LANGS()}`);
+    $$('[data-m]', m).forEach((b) => { b.onclick = () => { closeModal(); go(b.dataset.m); }; });
+    $('#bye', m).onclick = logout;
+  };
+  $('#pdim').onclick = closePanel;
+  draggable($('#panel'), closePanel);
+  document.fonts?.ready.then(markNav);
+  loadDrivers().catch(() => {});
+}
+function markNav() {
+  const nav = $('nav'); if (!nav) return;
+  $$('[data-p]', nav).forEach((b) => (b.dataset.p === page ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  const cur = $('[aria-current]', nav), a = cur?.offsetParent ? cur : $('#more-nav');
+  $('#more-nav').toggleAttribute('data-on', a !== cur);
+  Object.assign($('.ind', nav).style, { width: a.offsetWidth + 'px', height: a.offsetHeight + 'px', transform: `translate(${a.offsetLeft}px,${a.offsetTop}px)` });
+  requestAnimationFrame(() => nav.classList.add('rdy'));
+}
+addEventListener('resize', markNav);
+const SKEL = '<div class="sk a"></div><div class="sk b"></div><div class="sk c"></div>';
+let turn = 0;
+async function go(p) {
+  const main = $('main'), same = p === page && main.childElementCount > 0, my = ++turn;
+  page = p; clearInterval(pageTimer); $('#tip')?.remove();
+  markNav(); if (!same) closePanel();
+  if (!same) {
+    if (main.childElementCount) { const a = anim(main, [{ opacity: 1 }, { opacity: 0, transform: 'translateY(-8px)' }], 130, { easing: IN, fill: 'forwards' }); await a.finished.catch(() => {}); a.cancel(); if (my !== turn) return; }
+    $('#app').classList.toggle('w', p === 'weigh');
+    if (p !== 'weigh') $('#panel').innerHTML = '';
+    main.innerHTML = SKEL; scrollTo(0, 0);
+  }
+  main.classList.toggle('enter', !same);
+  try { await ({ weigh: weighPage, yard: yardPage, drivers: driversPage, summary: summaryPage, records: recordsPage, settings: settingsPage })[p](); } catch (e) { toast(e.message, true); }
+}
+const mode = () => picked?.vehicle || vehicle;
+const onBoard = () => units.filter((u) => !u.off);
+function drawRig(box) {
+  const n = rigName(mode(), onBoard()), t = $('.truck', box);
+  if (box.dataset.rig === n) return;
+  const first = !box.dataset.rig;
+  box.dataset.rig = n; t.src = n + '.webp'; t.style.setProperty('--n', WIDE[n]);
+  if (!first) anim(t, [{ opacity: 0 }, { opacity: 1 }], 350);
+}
+const press = (sel, on) => $$(sel).forEach((b) => b.setAttribute('aria-pressed', on(b)));
+
+// ---------- berat langsung ----------
+let lastMsg = 0;
+function connect() {
+  lastMsg = Date.now();
+  stream = new EventSource('/api/stream');
+  stream.onmessage = (e) => { live = JSON.parse(e.data); lastMsg = Date.now(); paint(); };
+}
+setInterval(() => {
+  if (!me || !stream) return;
+  if (Date.now() - lastMsg > 2500 && live.status !== 'lost') { live = { status: 'lost', value: null, message: L('Lost connection to the server. Reconnecting…') }; paint(); }
+  if (stream.readyState === 2) { stream.close(); start().catch(() => { stream = { readyState: 2, close() {} }; }); }
+}, 2000);
+
+const LOOK = { ready: [L('Stable'), 'ok'], locked: [L('Recorded'), 'info'], low: [L('Empty'), ''], moving: [L('Settling'), 'wait'], net: [L('NET mode'), 'err'], overload: [L('Over limit'), 'err'], offline: [L('No signal'), 'err'], lost: [L('Server offline'), 'err'] };
+function paint() {
+  const box = $('main .stage');
+  if (!box) return;
+  const [label, tone] = LOOK[live.status], v = live.value;
+  const pill = $('.pill', box);
+  if (pill.textContent !== label) { pill.textContent = label; pill.className = 'pill ' + tone; }
+  $('.big', box).classList.toggle('dim', v == null);
+  $('.big b', box).textContent = v == null ? '– – –' : kg(v);
+  $('.msg', box).textContent = live.status === 'ready' ? L('Ready to save') : live.status === 'offline' && live.link?.error ? TR(live.link.error) : TR(live.message || '');
+  if (box.dataset.s !== tone) box.dataset.s = tone;
+  drawRig(box);
+  const truck = $('.truck', box).classList;
+  if (v > 300 && !truck.contains('on')) { truck.remove('gone'); void box.offsetWidth; truck.add('on'); } else if (v != null && v <= 300 && truck.contains('on')) truck.replace('on', 'gone');
+  $('.prog i', box).style.transform = `scaleX(${live.status === 'low' || !v ? 0 : live.stable ? 1 : live.progress || 0})`;
+  $('.simbar').hidden = live.source !== 'sim';
+
+  const b = $('#save'), p = norm($('.platein').value);
+  const [t1, t2] = p.length > 1 ? [p, picked ? `${$('#step').textContent}, ${picked.party || VEHICLE[picked.vehicle].toLowerCase()}` : $('#step').textContent] : v > 300 ? [L('Lorry on the weighbridge'), L('Enter a plate or pick a lorry on site')] : [L('Weighbridge is empty'), L('Waiting for the next lorry')];
+  const sig = t1 + '|' + t2, who = $('.act .id');
+  if (who.dataset.t !== sig) { who.dataset.t = sig; who.innerHTML = `<b>${esc(t1)}</b><small>${esc(t2)}</small>`; anim(who, [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], 300); }
+  $('#openp').textContent = live.status === 'ready' && p.length > 1 ? L('Review and save') : L('Enter details');
+  if (b) {
+    if (!b.classList.contains('done')) b.disabled = busy || live.status !== 'ready' || p.length < 2;
+    b.textContent = live.status !== 'ready' ? { moving: L('Waiting for a stable weight'), low: L('Waiting for a lorry'), locked: L('Waiting for the lorry to leave') }[live.status] || label
+      : p.length < 2 ? L('Enter the plate number first') : `${mode() === 'container' ? L('Save weighing {0}', (picked?.weighings?.length || 0) + 1) : picked ? L('Save weigh out') : L('Save weigh in')}: ${kg(v)}\u00a0kg`;
+  }
+  if (p !== barPlate) { barPlate = p; netNow = null; }
+  schedulePreview();
+  if ($('#calc') && picked) {
+    const w = ['ready', 'moving'].includes(live.status) ? v : null;
+    const f = $('#work'), c = lessDriver(picked, w, f.driver.value.trim(), f.driver_off.checked);
+    const line = (k, x) => `<div><span>${k}</span><b class="num">${x}</b></div>`;
+    const rows = line(L('Weight in'), kg(picked.in_weight) + ' kg') + line(L('Weight out'), w == null ? '–' : kg(w) + ' kg') + (c.shift ? line(L('Driver weight difference'), `${c.shift > 0 ? '+' : '-'}${kg(Math.abs(c.shift))} kg`) : '') + (c.gap ? '<p class="note wait">' + L("The driver is different from the weigh in, but their weight isn't recorded. Driver weight is not deducted.") + '</p>' : '');
+    if ($('#calc').dataset.h !== rows) { $('#calc').dataset.h = rows; $('#calc').innerHTML = rows; } // berat masuk 5 kali sesaat: lukis bila berubah sahaja
+    showNet(c.net);
+  }
+  facts();
+}
+
+// Butiran ringkas di sebelah nombor plat, supaya kad sentiasa berguna.
+let todayDone = null, netNow = null, barPlate = '';
+function facts() {
+  const box = $('.facts'), f = $('#work'); if (!box || !f?.driver) return;
+  const p = norm(f.plate.value), v = (k) => f[k]?.value.trim();
+  let r;
+  if (p.length < 2) r = [[L('Lorries on site'), open.length], [L('Done today'), todayDone ? todayDone.count : '–'], [L('Goods today'), todayDone ? `${tan(todayDone.net)} t` : '–']];
+  else if (picked) r = [[L('Weight in'), `${kg(picked.in_weight)} kg`], netNow != null ? [L('Net weight'), `${kg(netNow)} kg`, 1] : [L('In'), ago(picked.in_at)], [L('Driver'), v('driver') || L('Not set')]];
+  else r = [[L('Vehicle'), { lori: L('Lorry'), container: L('Trailer'), tank: L('Tanker') }[vehicle]], v('product') ? [L('Product'), v('product')] : mode() === 'container' ? [L('Load'), N(onBoard().filter((u) => u.kind === 'container').length, '1 container', '{0} containers')] : [L('Purpose'), TYPE[type]], [L('Driver'), v('driver') || L('Not set')]];
+  const h = r.map(([a, b, hot]) => `<div${hot ? ' class="hot"' : ''}><dt>${a}</dt><dd class="cut">${esc(String(b))}</dd></div>`).join('');
+  if (box.dataset.h !== h) { box.dataset.h = h; box.innerHTML = h; }
+}
+
+function showNet(n) { netNow = n; facts(); const x = $('#net'); if (!x) return; x.hidden = n == null; $('b', x).textContent = kg(n) + ' kg'; }
+// Sama seperti kiraan di server: berat pemandu ditolak hanya jika diketahui bagi kedua-dua timbangan.
+function lessDriver(t, w, name, off) {
+  if (w == null) return { net: null };
+  const same = !name || name.toLowerCase() === t.driver.toLowerCase(), aboard = t.in_dw !== 0;
+  const d = off ? 0 : same && t.in_dw > 0 ? t.in_dw : findDriver(name || t.driver)?.weight ?? null;
+  const raw = t.type === 'receive' ? t.in_weight - w : w - t.in_weight;
+  const shift = t.in_dw == null || d == null ? 0 : (t.type === 'receive' ? d - t.in_dw : t.in_dw - d);
+  return { net: Math.abs(Math.round((raw + shift) * 10) / 10), shift: Math.round(shift * 10) / 10, gap: (t.in_dw == null || d == null) && (off === aboard || (!same && !!t.driver && aboard)) };
+}
+
+// ---------- timbang: plat menentukan masuk atau keluar ----------
+const norm = (s) => s.toUpperCase().replace(/\s+/g, '');
+const ago = (t) => { const m = Math.max(0, Math.floor((Date.now() - t) / 60000)); return m < 1 ? L('just now') : m < 60 ? `${m} min` : m < 1440 ? L('{0} h {1} min', Math.floor(m / 60), m % 60) : N(Math.floor(m / 1440), '1 day', '{0} days'); };
+async function weighPage() {
+  picked = null; units = freshUnits();
+  $('main').innerHTML = `<section class="hero" aria-label="${L('Current weight')}"><div class="stage">${SCENE}<div class="read"><span class="pill"></span><div class="big num"><b></b><small>kg</small></div><p class="msg"></p><div class="prog" aria-hidden="true"><i></i></div></div></div><div class="act"><div class="id"></div><dl class="facts"></dl><button class="btn pri" id="openp" type="button">${L('Enter details')}</button></div></section>
+    <div class="simbar" hidden><span><b class="tag wait">Simulator</b> ${me.role === 'admin' ? '<button class="link" id="tosetup">' + L('Connect indicator') + '</button>' : ''}</span><input type="number" id="simw" value="32450" min="0" step="10" aria-label="${L('Simulated weight (kg)')}"><button class="btn" id="on">${L('Lorry on')}</button><button class="btn" id="off">${L('Lorry off')}</button></div>
+    <div class="two"><section class="card body"><div class="head"><h2>${L('Lorries on site')}</h2><span class="n" id="count"></span></div><div class="trucks list"></div></section>
+    <section class="card body"><div class="head"><h2>${L("Today's tickets")}</h2><button class="link" id="allrec">${L('View all')}</button></div><div class="tks list"></div></section></div><div id="lists"></div>`;
+  $('#panel').innerHTML = `<form id="work" autocomplete="off"><div class="head grab"><div><h2 id="step"></h2><span id="no"></span></div><button type="button" class="x" id="closep" aria-label="${L('Close')}">×</button></div>
+    <div class="scroll"><input class="platein" name="plate" list="l-plate" maxlength="20" required placeholder="${L('PLATE NUMBER')}" aria-label="${L('Plate number')}"><div class="body" id="rest"></div></div>
+    <div class="foot"><div class="net" id="net" hidden><span>${L('Net goods weight')}</span><b class="num"></b></div><div id="foot"></div></div></form>`;
+  $('#panel').inert = !wide.matches;
+  $('#closep').onclick = closePanel; $('#openp').onclick = openPanel;
+  $('#allrec').onclick = () => { range = 0; go('records'); };
+  $('.trucks').onclick = (e) => {
+    const b = e.target.closest('.row'); if (!b) return;
+    $('#work').plate.value = open.find((t) => t.id === +b.dataset.id).plate;
+    match(); paint(); openPanel();
+  };
+  $('.tks').onclick = (e) => { const b = e.target.closest('.row'); if (b) showTicket(+b.dataset.tk).catch((x) => toast(x.message, true)); };
+  $('#on').onclick = guard(() => api('simulate', { weight: $('#simw').value }));
+  $('#off').onclick = guard(() => api('simulate', { weight: 0 }));
+  if ($('#tosetup')) $('#tosetup').onclick = () => go('settings');
+  const f = $('#work');
+  f.onsubmit = guard(() => submit(f));
+  f.plate.oninput = () => { match(); paint(); };
+  f.plate.onchange = async () => { // isi butiran daripada lawatan terakhir
+    if (picked || norm(f.plate.value).length < 2) return;
+    const p = await api('plate?plate=' + encodeURIComponent(f.plate.value)).catch(() => null);
+    if (p && !picked && p.vehicle !== vehicle && !f.party?.value) { vehicle = p.vehicle; units = freshUnits(); rest(); }
+    if (!p || picked || !f.party || f.party.value || f.product?.value) return;
+    setType(p.type);
+    for (const k of ['party', 'product', 'driver']) if (f[k]) f[k].value = p[k];
+    driverInfo();
+  };
+  rest();
+  await Promise.all([loadOpen(), loadDrivers().then(driverInfo)]);
+  refill();
+  api('suggest').then((s) => { s.driver = drivers.filter((d) => d.active).map((d) => d.name); if ($('#lists')) $('#lists').innerHTML = Object.entries(s).map(([k, v]) => `<datalist id="l-${k}">${v.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`).join(''); }).catch(() => {});
+  pageTimer = setInterval(() => loadOpen().catch(() => {}), 30000);
+}
+async function loadOpen() {
+  const day = today(), [o, done] = await Promise.all([api('open'), api(`tickets?from=${day}&to=${day}&status=closed`)]);
+  open = o; todayDone = { count: done.total, net: done.received + done.dispatched };
+  if (page !== 'weigh' || !$('.trucks')) return;
+  $('#count').textContent = open.length;
+  sync($('.trucks'), open, (t) => t.id, (t) => `<button type="button" class="row" data-id="${t.id}">${mini(t.vehicle)}<span class="mid"><b class="cut">${esc(t.plate)}</b><small class="cut">${esc(t.vehicle === 'container' ? [t.party, N(t.times, '1 weighing', '{0} weighings')].filter(Boolean).join(', ') : [t.party || TYPE[t.type]].join(', '))}</small></span><span class="r"><b class="num">${kg(t.in_weight)}<i>kg</i></b><small class="${Date.now() - t.in_at > 432e5 ? 'amber' : ''}">${ago(t.in_at)}</small></span></button>`, '<p class="empty">' + L('No lorries on site.') + '</p>');
+  sync($('.tks'), done.rows.slice(0, 5), (t) => t.id, (t) => `<button type="button" class="row" data-tk="${t.id}">${mini(t.vehicle)}<span class="mid"><b class="cut">${esc(t.plate)}</b><small class="cut">${esc(t.product || t.party || VEHICLE[t.vehicle])}</small></span><span class="r"><b class="num">${t.net == null ? L('Completed') : kg(t.net) + '<i>kg</i>'}</b><small>${new Date(t.out_at).toLocaleTimeString(LOC, { hour: 'numeric', minute: '2-digit' })}</small></span></button>`, '<p class="empty">' + L('No tickets completed today.') + '</p>');
+  match();
+}
+function match() {
+  const p = norm($('#work').plate.value), t = open.find((x) => x.plate === p) || null;
+  $$('.trucks .row').forEach((x) => x.classList.toggle('sel', +x.dataset.id === t?.id));
+  if (t?.id === picked?.id) return;
+  picked = t;
+  if (t?.vehicle !== 'container') { if (!t && vehicle === 'container') units = freshUnits(); return rest(); }
+  units = []; rest();
+  api('ticket?id=' + t.id).then((v) => { if (picked?.id === t.id) { picked = v; units = unitsOf(v); rest(); } }).catch((e) => toast(e.message, true));
+}
+function setType(t) {
+  type = t; press('#rest [data-t]', (b) => b.dataset.t === t);
+  if ($('#pl')) $('#pl').textContent = t === 'receive' ? L('Supplier') : L('Customer');
+}
+const seg = (name, opts, cur) => `<div class="seg">${opts.map(([k, v]) => `<button type="button" data-${name}="${k}" aria-pressed="${k === cur}">${v}</button>`).join('')}</div>`;
+const freshUnits = () => [{ kind: 'trailer', number: '', state: 'empty' }, { kind: 'container', number: '', state: 'empty' }];
+const unitsOf = (v) => { // muatan pada timbangan terakhir ialah titik mula timbangan seterusnya
+  const last = v.weighings.at(-1).units;
+  return v.boxes.filter((b) => last.some((u) => u.box === b.id)).map((b) => ({ kind: b.kind, number: b.number, size: b.size, product: b.product, state: b.state, known: true }));
+};
+function rest() {
+  const c = mode() === 'container', n = picked?.weighings?.length;
+  $('#step').textContent = c ? (picked ? L('Weighing {0}', n ? n + 1 : '') : L('Weighing {0}', 1)) : picked ? 'Weigh out' : 'Weigh in';
+  $('#no').innerHTML = picked ? `<span class="soft small">${esc(picked.ticket_no)}</span>` : '';
+  const drv = `<div class="drv"><label>${L('Driver')}<input name="driver" list="l-driver" maxlength="80" value="${esc(picked?.driver || '')}" placeholder="${L('Driver name')}"></label><div id="drvinfo" aria-live="polite"></div><label class="check"><input type="checkbox" name="driver_off">${L('Driver got out for this weighing')}</label></div>`;
+  const more = `<details><summary>${L('DO number and notes')}</summary><div class="grid tight"><label>${L('DO number')}<input name="do_no" maxlength="80"></label><label class="full">${L('Notes')}<input name="remarks" maxlength="240"></label></div></details>`;
+  const pickv = `<div class="pickv">${Object.entries({ lori: L('Lorry'), container: L('Trailer'), tank: L('Tanker') }).map(([k, v]) => `<button type="button" data-v="${k}" aria-pressed="${k === vehicle}">${mini(k)}<span>${v}</span></button>`).join('')}</div>`;
+  $('#rest').innerHTML = (c ? `${picked ? (n ? `<ol class="steps">${picked.weighings.map((w) => `<li><b class="num">${kg(w.weight)} kg</b><span class="soft small">${esc(loadText(picked, w))}</span></li>`).join('')}</ol>` : '') : pickv + '<label>' + L('Company') + '<input name="party" list="l-party" maxlength="80"></label>'}
+      <div class="body"><h3>${L('What is on the lorry now?')}</h3><div class="units"></div></div>${drv}<div id="preview" aria-live="polite"></div>${picked ? '' : more}`
+    : picked ? `<p>${esc([picked.vehicle === 'tank' && L('Tanker'), TYPE[picked.type], picked.party, picked.product].filter(Boolean).join(', '))}</p>${drv}<div class="lines" id="calc"></div>
+      <div class="grid tight"><label>${L('DO number')}<input name="do_no" maxlength="80" value="${esc(picked.do_no)}"></label><label>${L('Notes')}<input name="remarks" maxlength="240" value="${esc(picked.remarks)}"></label></div>`
+    : `${pickv}<div class="pickt"><button type="button" data-t="receive"><i aria-hidden="true">↓</i><span>${L('Delivery')}<small>${L('Arrives loaded')}</small></span></button><button type="button" data-t="dispatch"><i aria-hidden="true">↑</i><span>${L('Collection')}<small>${L('Arrives empty')}</small></span></button></div>
+      <div class="grid tight"><label><span id="pl"></span><input name="party" list="l-party" maxlength="80"></label><label>${L('Product')}<input name="product" list="l-product" maxlength="80"></label></div>${drv}${more}`)
+    + `${c && n ? '<button type="button" class="btn" id="finish">' + L('Lorry leaves without weighing again') + '</button>' : ''}${me.role === 'admin' ? '<button type="button" class="link" id="manual" style="justify-self:center">' + L('Enter weight manually') + '</button>' : ''}`;
+  $('#foot').innerHTML = '<button class="btn pri save" id="save"></button>'; showNet(null);
+  const df = $('#work'); df.driver.oninput = () => { driverInfo(); paint(); }; df.driver_off.onchange = () => { driverInfo(); paint(); };
+  $$('#rest [data-t]').forEach((b) => { b.onclick = () => setType(b.dataset.t); });
+  $$('#rest [data-v]').forEach((b) => { b.onclick = () => { if (vehicle === b.dataset.v) return; const keep = values($('#work')); vehicle = b.dataset.v; units = freshUnits(); rest(); for (const k in keep) if ($('#work')[k]) { if (k === 'driver_off') $('#work')[k].checked = true; else $('#work')[k].value = keep[k]; } driverInfo(); }; });
+  if (!picked) setType(type);
+  if (c) renderUnits();
+  if ($('#finish')) $('#finish').onclick = guard(() => finish(picked.id));
+  if ($('#manual')) $('#manual').onclick = () => { if ($('#work').reportValidity()) manualModal($('#work')); };
+  driverInfo(); previewKey = ''; paint();
+}
+const loadText = (v, w) => (w.units.length ? w.units.map((u) => { const b = v.boxes.find((x) => x.id === u.box); return `${b.number} ${STATE[u.state].toLowerCase()}`; }).join(' + ') : L('prime mover only'));
+const defaultBody = () => `${norm($('.platein').value) || 'PLATE'}-CHASSIS`;
+function renderUnits() {
+  const box = $('.units'); if (!box) return;
+  const on = onBoard(), has = (k) => units.some((u) => u.kind === k && !u.off);
+  box.innerHTML = units.map((u, i) => (u.off ? `<div class="unit off"><b>${esc(u.number)}</b><span class="soft small">${L('Left in the yard')}</span><button type="button" class="link" data-on="${i}">${L('Put back')}</button></div>`
+    : `<div class="unit"><div class="uh"><span class="tag ${u.kind === 'trailer' ? '' : 'kont'}">${KIND[u.kind]}</span>${u.known ? `<b>${esc(u.number)}</b>` : `<input data-num="${i}" value="${esc(u.number)}" maxlength="20" aria-label="${L('{0} number', KIND[u.kind])}" placeholder="${u.kind === 'trailer' ? L('Chassis number (if any)') : L('Example: CSQU3054383')}" ${u.kind === 'trailer' ? '' : 'required'}>`}
+        ${u.known ? `<button type="button" class="btn sm" data-off="${i}">${L('Leave here')}</button>` : `<button type="button" class="x" data-del="${i}" aria-label="${L('Remove {0}', KIND[u.kind].toLowerCase())}">×</button>`}</div><small class="amber" data-warn="${i}"></small>
+      <div class="ub">${seg('st' + i, Object.entries(STATE), u.state)}${u.kind === 'container' ? `<select data-size="${i}" aria-label="${L('Container size')}">${['', '20 kaki', '40 kaki', 'Tank ISO'].map((z) => `<option ${z === (u.size || '') ? 'selected' : ''} value="${z}">${SIZE(z) || L('Size')}</option>`).join('')}</select>` : ''}</div>
+      ${u.state === 'full' ? `<input data-prod="${i}" list="l-product" value="${esc(u.product || '')}" maxlength="80" placeholder="${L('Product inside')}" aria-label="${L('Product inside')}">` : ''}</div>`)).join('')
+    + (on.length ? '' : '<p class="note">' + L('Prime mover only, no chassis or container.') + '</p>')
+    + `<div class="chips">${picked ? '<button type="button" id="fromyard">' + L('+ From yard') + '</button>' : ''}<button type="button" id="addc">${L('+ Container')}</button>${has('trailer') ? '' : '<button type="button" id="addb">' + L('+ Chassis') + '</button>'}${on.length ? '<button type="button" id="bare">' + L('Prime mover only') + '</button>' : ''}</div>`;
+  const again = () => { renderUnits(); previewKey = ''; paint(); };
+  const add = (kind) => { units.push({ kind, number: '', state: 'empty' }); again(); };
+  $('#addc').onclick = () => add('container');
+  if ($('#addb')) $('#addb').onclick = () => add('trailer');
+  if ($('#bare')) $('#bare').onclick = () => { units = units.filter((u) => u.known).map((u) => ({ ...u, off: true })); again(); };
+  if ($('#fromyard')) $('#fromyard').onclick = guard(async () => yardPicker(await api('boxes?view=yard'), (b) => {
+    const old = units.find((u) => u.number === b.number);
+    if (old) Object.assign(old, { off: false, state: b.state }); else units.push({ kind: b.kind, number: b.number, size: b.size, product: b.product, state: b.state, known: true });
+    again();
+  }));
+  const each = (attr, fn) => $$(`[data-${attr}]`, box).forEach((el) => fn(el, units[+el.dataset[attr]], +el.dataset[attr]));
+  each('off', (el, u) => { el.onclick = () => { u.off = true; again(); }; });
+  each('on', (el, u) => { el.onclick = () => { delete u.off; again(); }; });
+  each('del', (el, u, i) => { el.onclick = () => { units.splice(i, 1); again(); }; });
+  each('size', (el, u) => { el.onchange = () => { u.size = el.value; }; });
+  each('prod', (el, u) => { el.oninput = () => { u.product = el.value; }; });
+  units.forEach((u, i) => $$(`[data-st${i}]`, box).forEach((b) => { b.onclick = () => { u.state = b.getAttribute(`data-st${i}`); again(); }; }));
+  each('num', (el, u, i) => { const warn = () => { $(`[data-warn="${i}"]`).textContent = u.kind === 'container' && /^[A-Z]{4}\d{7}$/.test(u.number) && !isoOk(u.number) ? L("The last digit doesn't match this container number. Please check it.") : ''; }; warn(); el.oninput = () => { u.number = el.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''); warn(); paint(); }; });
+}
+function yardPicker(list, done) {
+  const free = list.filter((b) => !onBoard().some((u) => u.number === b.number));
+  const m = modal(L('Pick from yard'), `<div class="trucks">${free.map((b) => `<button class="row" data-b="${b.id}"><span><b>${esc(b.number)}</b> <span class="tag ${b.state === 'full' ? 'ok' : ''}">${STATE[b.state]}</span></span><span class="r small soft">${KIND[b.kind]}</span><span class="cut small soft">${esc([b.party, b.product].filter(Boolean).join(', ') || '–')}</span><span class="r small soft">${ago(b.in_at)}</span></button>`).join('') || '<p class="empty">' + L("Nothing in the yard. Use + Container or + Chassis for a unit that isn't recorded yet.") + '</p>'}</div>`);
+  $$('[data-b]', m).forEach((b) => { b.onclick = () => { closeModal(); done(free.find((x) => x.id === +b.dataset.b)); }; });
+}
+const sendUnits = () => onBoard().map((u) => ({ kind: u.kind, number: u.number || (u.kind === 'trailer' ? defaultBody() : ''), size: u.size, state: u.state, product: u.state === 'full' ? u.product : '' }));
+
+// Pratonton: server mengira dengan berat semasa tanpa menyimpan.
+let previewKey = '', previewTimer;
+function schedulePreview() {
+  const f = $('#work');
+  if (mode() !== 'container' || !$('#preview')) return;
+  const ok = ['ready', 'locked'].includes(live.status) && norm($('.platein').value).length > 1 && (!picked || picked.weighings) && onBoard().every((u) => u.number || u.kind === 'trailer');
+  const key = ok && live.status === 'ready' ? JSON.stringify([live.value, norm($('.platein').value), sendUnits(), f.driver.value, f.driver_off.checked]) : '-';
+  if (key === previewKey) return;
+  previewKey = key; clearTimeout(previewTimer);
+  if (key === '-') { $('#preview').innerHTML = ''; showNet(null); return; }
+  previewTimer = setTimeout(async () => {
+    const r = await api('preview', { id: picked?.id, plate: $('.platein').value, weight: live.value, units: sendUnits(), driver: f.driver.value, driver_off: f.driver_off.checked }).catch(() => null);
+    if (!r || previewKey !== key || !$('#preview')) return;
+    $('#preview').innerHTML = r.problem ? `<p class="note wait">${esc(TR(r.problem))}</p>` : `<div class="note"><p class="soft small" style="margin-bottom:6px">${L('Result if saved now')}</p>${resultRows(r)}</div>${r.driver_gap ? GAP : ''}`;
+    const on = (r.weighings?.at(-1).units || []).map((u) => r.boxes.find((b) => b.id === u.box)).filter((b) => b.state === 'full' && b.net != null);
+    showNet(on.length ? on.reduce((a, b) => a + b.net, 0) : null);
+  }, 250);
+}
+const GAP = '<p class="note wait">' + L("The driver changed between weighings, but their weight isn't recorded. Driver weight is not deducted.") + '</p>';
+function resultRows(v) {
+  const none = '<span class="soft">' + L('not known yet') + '</span>';
+  const rows = [v.truck != null || v.rig == null ? [L('Empty prime mover'), v.truck != null ? kg(v.truck) + ' kg' : none] : [L('Prime mover + chassis'), kg(v.rig) + ' kg']];
+  const pair = v.boxes.filter((b) => b.joint != null);
+  if (pair.length === 2) rows.push([`${L('Chassis')} + ${esc(pair.find((b) => b.kind === 'container')?.number)} <span class="tag ${pair.some((b) => b.joint_state === 'full') ? 'ok' : ''}">${STATE[pair.some((b) => b.joint_state === 'full') ? 'full' : 'empty']}</span>`, kg(pair[0].joint) + ' kg']);
+  for (const b of v.boxes) {
+    const w = b.state === 'full' ? b.full_w : b.empty_w;
+    if (b.kind === 'trailer' && w == null && v.rig != null && v.truck == null) continue; // sudah dikira bersama kepala
+    if (b.joint == null || w != null) rows.push([`${esc(b.number)} <span class="tag ${b.state === 'full' ? 'ok' : ''}">${STATE[b.state]}</span>`, w != null ? kg(w) + ' kg' : none]);
+    if (b.net != null) rows.push([`<b>${L('Goods in {0}', esc(b.number))}</b>`, `<b>${kg(b.net)} kg</b>`]);
+  }
+  return `<dl class="res num">${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`;
+}
+const CONFIRM = { direction: L('Check the weight out'), check: L("Weights don't agree"), incomplete: L('Weighing is incomplete'), jump: L("Check the driver's weight") };
+function askAgain(e, text, yes, no = closeModal) {
+  const m = modal(CONFIRM[e.code], `<p class="note wait">${esc(e.message)}</p><p>${text}</p><div class="acts"><button class="btn" id="no2">${L('Go back')}</button><button class="btn pri" id="yes">${L('Continue')}</button></div>`);
+  $('#no2', m).onclick = no;
+  $('#yes', m).onclick = guard(yes);
+}
+async function finish(id, confirm) {
+  let t;
+  try { t = await api('finish', { id, confirm }); } catch (e) {
+    if (e.code !== 'incomplete') throw e;
+    return askAgain(e, L('To get each weight, drop off or pick up one unit, weigh, then do the next. An admin can also enter an empty weight in Yard. Let the lorry leave anyway?'), () => finish(id, true));
+  }
+  closeModal(); clearForm(); closePanel();
+  await loadOpen();
+  await showTicket(t.id);
+}
+function clearForm() { $('#work').plate.value = ''; picked = null; units = freshUnits(); rest(); }
+async function submit(f, extra = {}) {
+  const out = !!picked, c = mode() === 'container';
+  const body = { ...values(f), vehicle, type, id: picked?.id, seen: live.value, ...(c ? { units: sendUnits() } : {}), ...extra };
+  let t;
+  try { t = await api(c ? 'weigh-container' : out ? 'weigh-out' : 'weigh-in', body); } catch (e) {
+    if (e.code === 'already_in') await loadOpen(); // direkod di PC lain: terus tukar kepada weigh out
+    if (!CONFIRM[e.code]) throw e;
+    return askAgain(e, c ? L('Make sure the right chassis and container are selected. Save anyway?') : L('Make sure the plate number is right. Save anyway?'), () => submit(f, { ...extra, seen: body.seen, confirm: true }));
+  }
+  if (!$('.modal')) await ticked($('#save'));
+  closeModal(); closePanel(); clearForm();
+  if (c) {
+    const m = modal(L('{0}: weighing {1} recorded', t.plate, t.weighings.length), `<p class="num" style="font-size:2rem;font-weight:750;line-height:1.1">${kg(t.weighings.at(-1).weight)} kg</p>${resultRows(t)}<p class="soft">${L('If the lorry will drop off or pick up a container, weigh it again afterwards.')}</p><div class="acts"><button class="btn" id="again">${L('Will weigh again')}</button><button class="btn pri" id="out">${L('Lorry leaves')}</button></div>`);
+    $('#again', m).onclick = closeModal;
+    $('#out', m).onclick = guard(() => finish(t.id));
+  } else if (out) showTicket(t.id).catch((e) => toast(L('{0} is saved.', t.plate) + ' ' + e.message, true));
+  else toast(L('{0} in, {1} kg', t.plate, kg(t.in_weight)));
+  await loadOpen();
+}
+function manualModal(f) {
+  const m = modal(L('Manual weight'), '<p class="note wait">' + L('The ticket will be marked "Manual" and the reason recorded.') + '</p><form><label>' + L('Weight (kg)') + '<input name="weight" type="number" step="any" required></label><label>' + L('Reason') + '<input name="reason" minlength="5" maxlength="200" required placeholder="' + L('Example: read from the display') + '"></label><button class="btn pri save">' + L('Save manual weight') + '</button></form>');
+  $('form', m).onsubmit = guard((e) => submit(f, { manual: values(e.target) }));
+}
+
+// ---------- yard ----------
+const jointText = (b) => L(b.joint_state === 'full' ? 'Chassis + container, loaded' : 'Chassis + container, empty');
+let view = 'yard', yardQ = '';
+async function yardPage() {
+  $('main').innerHTML = `<div class="head"><h1>Yard</h1><a class="btn" href="/api/export-boxes?lang=${lang}" download>${L('Download CSV')}</a></div>
+    <div class="head"><div class="chips">${[['yard', L('In the yard')], ['out', L('Left')]].map(([k, v]) => `<button data-w="${k}" aria-pressed="${k === view}">${v}</button>`).join('')}</div><input type="search" id="yq" style="max-width:340px" placeholder="${L('Number, company, product')}" aria-label="${L('Search units')}" value="${esc(yardQ)}"></div><p class="soft" id="ycount"></p><div class="boxes list"></div>`;
+  $$('[data-w]').forEach((b) => { b.onclick = () => { view = b.dataset.w; go('yard'); }; });
+  let seq = 0, timer;
+  const load = async () => {
+    const my = ++seq, list = await api(`boxes?view=${view}&q=${encodeURIComponent(yardQ)}`);
+    if (my !== seq || page !== 'yard') return;
+    const full = list.filter((b) => b.state === 'full').length;
+    $('#ycount').textContent = view === 'yard' ? `${N(list.length, '1 unit', '{0} units')}: ${L('{0} loaded, {1} empty', full, list.length - full)}` : N(list.length, '1 recent unit', '{0} recent units');
+    const w = (v, m) => (v == null ? '–' : kg(v) + ' kg' + (m ? '*' : ''));
+    sync($('.boxes'), list, (b) => b.id, (b) => `<button class="boxc" data-b="${b.id}"><span class="art"><img src="${b.kind === 'trailer' ? 'trel' : b.size === '20 kaki' || (!b.size && b.id % 2) ? 'box2' : 'box1'}.webp" alt=""></span>
+      <span class="head" style="flex-wrap:nowrap"><b class="cut">${esc(b.number)}</b><span class="tag ${b.state === 'full' ? 'kont' : ''}">${STATE[b.state]}</span></span><span class="small soft cut">${esc([KIND[b.kind], SIZE(b.size), b.party, b.product].filter(Boolean).join(', '))}</span>
+      <span class="w3">${[b.empty_w != null && [L('Empty'), w(b.empty_w, b.empty_manual != null)], b.full_w != null && [L('Loaded'), w(b.full_w)], b.net != null && [L('Goods'), `<b>${w(b.net)}</b>`], b.joint != null && [jointText(b), `${kg(b.joint)} kg`]].filter(Boolean).map(([k, x]) => `<span><small>${k}</small>${x}</span>`).join('') || '<small>' + L('No weight yet') + '</small>'}</span>
+      <span class="small soft">${view === 'yard' ? `${Date.now() - b.in_at < 6e4 ? L('Arrived just now') : L('Arrived {0} ago', ago(b.in_at))}, ${esc(b.in_plate)}` : `${L('Out')} ${when(b.out_at)}${b.out_plate ? ', ' + esc(b.out_plate) : ''}`}${b.sim ? ` (${L('Simulated').toLowerCase()})` : ''}</span></button>`, `<p class="empty full">${view === 'yard' ? L('Nothing in the yard. A container or chassis appears here after a lorry leaves it behind and is weighed.') : L('No units have left yet.')}</p>`);
+    $('.boxes').onclick = (e) => { const c = e.target.closest('.boxc'); if (c) boxModal(list.find((b) => b.id === +c.dataset.b)); };
+  };
+  $('#yq').oninput = (e) => { yardQ = e.target.value; clearTimeout(timer); timer = setTimeout(() => load().catch((x) => toast(x.message, true)), 250); };
+  await load();
+}
+function boxModal(b) {
+  let state = b.state;
+  const y = b.status === 'yard', admin = me.role === 'admin', line = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
+  const m = modal(`${KIND[b.kind]} ${b.number}`, `<div class="calc"><div><span class="soft small">${L('Empty')}</span><b class="num">${kg(b.empty_w)}</b></div><div><span class="soft small">${L('Loaded')}</span><b class="num">${kg(b.full_w)}</b></div><div><span class="soft small">${L('Goods (kg)')}</span><b class="num">${kg(b.net)}</b></div></div>
+    <dl>${line(jointText(b), b.joint != null && kg(b.joint) + ' kg')}${line(L('In'), `${when(b.in_at)}<br><span class="soft small">${esc(b.in_plate)}, ${esc(b.in_no)}</span>`)}${line(L('Out'), b.out_at && `${when(b.out_at)}<br><span class="soft small">${esc(b.out_plate || b.removed)}${b.out_no ? ', ' + esc(b.out_no) : ''}</span>`)}</dl>
+    ${y ? `<form id="mark"><h3>${L('Status in the yard')}</h3>${seg('ms', Object.entries(STATE), state)}<div class="grid tight"><label>${L('Company')}<input name="party" maxlength="80" value="${esc(b.party)}"></label><label>${L('Product')}<input name="product" maxlength="80" value="${esc(b.product)}"></label></div><button class="btn pri save">${L('Save')}</button></form>` : ''}
+    ${admin ? `<details><summary>${L('Enter the empty weight manually')}</summary><form id="tare"><label>${L('Empty weight (kg)')}<input name="empty" type="number" step="any" min="100" required value="${esc(b.empty_manual ?? '')}"><small>${L('For example, the TARE value on the container door. Marked * in the list.')}</small></label><button class="btn">${L('Save empty weight')}</button></form></details>` : ''}
+    ${admin && y ? '<details><summary>' + L('Remove from the yard list') + '</summary><form id="gone"><label>' + L('Reason') + '<input name="removed" minlength="5" maxlength="200" required placeholder="' + L('Example: left without being weighed') + '"></label><button class="btn red">' + L('Remove') + '</button></form></details>' : ''}`);
+  const send = async (x, msg) => { await api('box', { id: b.id, ...x }); closeModal(); toast(msg); go('yard'); };
+  if (y) {
+    $$('[data-ms]', m).forEach((x) => { x.onclick = () => { state = x.dataset.ms; press('.modal [data-ms]', (q) => q.dataset.ms === state); }; });
+    $('#mark', m).onsubmit = guard((e) => send({ state, ...values(e.target) }, L('Status updated')));
+  }
+  if ($('#tare', m)) $('#tare', m).onsubmit = guard((e) => send(values(e.target), L('Empty weight saved')));
+  if ($('#gone', m)) $('#gone', m).onsubmit = guard((e) => send(values(e.target), L('Unit removed from the list')));
+}
+
+// ---------- pemandu ----------
+let drivers = [], dview = 'all', dq = '';
+const findDriver = (name) => { const k = (name || '').trim().replace(/\s+/g, ' ').toLowerCase(); return k ? drivers.find((d) => d.name.toLowerCase() === k) : null; };
+const dayText = (t) => { const n = Math.floor((Date.now() - t) / 864e5); return n < 1 ? L('today') : N(n, 'yesterday', '{0} days ago'); };
+async function loadDrivers() {
+  drivers = await api('drivers');
+  const n = drivers.filter((d) => d.due).length, b = $('nav [data-p=drivers]');
+  if (b) { $('em', b)?.remove(); if (n) b.insertAdjacentHTML('beforeend', `<em aria-label="${L('{0} due', n)}">${n}</em>`); }
+}
+function driverInfo() {
+  const box = $('#drvinfo'); if (!box) return;
+  const f = $('#work'), name = f.driver.value.trim(), d = findDriver(name);
+  const h = !name || f.driver_off.checked ? '' : !d ? '<span class="amber">' + L('Not in the driver list yet.') + '</span> <button type="button" class="link">' + L('Register') + '</button>'
+    : d.weight == null ? '<span class="amber">' + L('No weight recorded.') + '</span> <button type="button" class="link">' + L('Add weight') + '</button>'
+      : d.due ? `<span class="amber">${kg(d.weight)} kg, ${L('weighed {0}', dayText(d.at))}.</span> <button type="button" class="link">${L('Update')}</button>` : `${kg(d.weight)} kg, ${L('weighed {0}', dayText(d.at))}`;
+  if (box.dataset.h === h) return;
+  box.dataset.h = h; box.innerHTML = h;
+  if ($('button', box)) $('button', box).onclick = () => (d ? driverModal(d) : newDriver(name));
+}
+const initials = (n) => n.split(' ').slice(0, 2).map((x) => x[0]).join('').toUpperCase();
+function spark(list) { // berat 12 timbangan terakhir, lama ke baharu
+  const v = list.map((h) => h.weight).reverse();
+  if (v.length < 2) return '';
+  const lo = Math.min(...v), span = Math.max(...v) - lo || 1, pt = v.map((x, i) => [4 + i * 112 / (v.length - 1), 26 - (x - lo) / span * 20]);
+  return `<svg class="spark" viewBox="0 0 120 32" aria-hidden="true"><path pathLength="1" d="M${pt.map((q) => q.map((z) => z.toFixed(1)).join(' ')).join('L')}"/><circle cx="${pt.at(-1)[0]}" cy="${pt.at(-1)[1].toFixed(1)}" r="4"/></svg>`;
+}
+async function driversPage() {
+  await loadDrivers();
+  if (page !== 'drivers') return;
+  const on = drivers.filter((d) => d.active), due = on.filter((d) => d.due), ok = on.length - due.length;
+  $('main').innerHTML = `<div class="head"><h1>${L('Drivers')}</h1><button class="btn pri" id="newd">${L('Add driver')}</button></div>
+    ${on.length ? `<section class="week ${due.length ? 'wait' : 'ok'}"><div><b class="num">${L('{0} of {1}', ok, on.length)}</b><span>${L('drivers weighed in the last 7 days')}</span><div class="prog" aria-hidden="true"><i style="transform:scaleX(${ok / on.length})"></i></div></div>${due.length ? `<button class="btn pri" id="week">${N(due.length, 'Weigh the last one', 'Weigh the {0} left')}</button>` : '<span class="pill ok">' + L('All up to date') + '</span>'}</section>` : ''}
+    ${drivers.length ? `<div class="head"><div class="chips">${[['all', L('Active')], ['due', L('Due')], ['off', L('Inactive')]].map(([k, v]) => `<button data-dv="${k}" aria-pressed="${k === dview}">${v}</button>`).join('')}</div><input type="search" id="dq" placeholder="${L('Search name or company')}" aria-label="${L('Search drivers')}" value="${esc(dq)}"></div>` : ''}<div class="people list"></div>`;
+  const draw = () => {
+    const q = dq.toLowerCase(), list = drivers.filter((d) => (dview === 'off' ? !d.active : d.active && (dview === 'all' || d.due)) && (d.name + ' ' + d.party).toLowerCase().includes(q));
+    sync($('.people'), list, (d) => d.id, (d) => `<button class="person" data-d="${d.id}"><span class="ava c${d.id % 5}" aria-hidden="true">${esc(initials(d.name))}</span><span class="mid"><b class="cut">${esc(d.name)}</b><small class="cut">${esc(d.party || L('No company'))}</small></span>
+      <span class="pw num">${d.weight == null ? '' : `${kg(d.weight)}<small>kg</small>`}</span><span class="pt">${d.due ? `<span class="tag wait">${d.at ? L('Due, {0}', dayText(d.at)) : L('Never weighed')}</span>` : d.at ? `<small>${L('Weighed {0}', dayText(d.at))}</small>` : ''}</span>${spark(d.history)}</button>`,
+    `<p class="empty full">${!drivers.length ? L('No drivers yet. Add a driver and their first weight.') : dview === 'due' && !q ? L('All drivers have been weighed.') : L('No drivers here.')}</p>`);
+  };
+  draw();
+  $('#newd').onclick = () => newDriver();
+  if ($('#week')) $('#week').onclick = () => driverModal(due[0], due.slice(1));
+  $$('[data-dv]').forEach((b) => { b.onclick = () => { dview = b.dataset.dv; press('[data-dv]', (x) => x === b); draw(); }; });
+  if ($('#dq')) $('#dq').oninput = (e) => { dq = e.target.value; draw(); };
+  $('.people').onclick = (e) => { const b = e.target.closest('.person'); if (b) driverModal(drivers.find((d) => d.id === +b.dataset.d)); };
+}
+const KGIN = 'type="number" inputmode="decimal" step="0.1" min="30" max="250"';
+async function driverDone(msg, next) {
+  await loadDrivers(); toast(msg);
+  if (next?.length) driverModal(drivers.find((d) => d.id === next[0].id), next.slice(1)); else closeModal();
+  if (page === 'drivers') go('drivers'); else if ($('#work')) { driverInfo(); previewKey = ''; paint(); }
+}
+function newDriver(name = '') {
+  const m = modal(L('Add driver'), `<form><label>${L('Name')}<input name="name" required minlength="2" maxlength="80" value="${esc(name)}"></label><label>${L('Company')}<input name="party" maxlength="80"></label><label>${L('Weight (kg)')}<input name="weight" ${KGIN}><small>${L('Can be added later. After this, weigh every week.')}</small></label><button class="btn pri save">${L('Add driver')}</button></form>`);
+  $('form', m).onsubmit = guard(async (e) => {
+    const v = values(e.target), d = await api('driver', v), f = $('#work');
+    if (name && f) f.driver.value = d.name;
+    await ticked(e.submitter); await driverDone(L('{0} added', d.name));
+  });
+}
+function driverModal(d, queue) {
+  const admin = me.role === 'admin', left = queue?.length;
+  const m = modal(d.name, `<div class="who2"><span class="ava c${d.id % 5}" aria-hidden="true">${esc(initials(d.name))}</span><div><span class="soft">${esc(d.party || L('No company'))}</span><br>${d.weight == null ? L('Never weighed') : `<b class="num">${kg(d.weight)} kg</b>, ${L('weighed {0}', dayText(d.at))}`}</div></div>
+    ${d.active ? `<form id="dw"><label>${L("This week's weight (kg)")}<input class="kgin num" name="weight" ${KGIN} required placeholder="${d.weight ?? '0.0'}"></label><div class="acts">${left ? '<button type="button" class="btn" id="skip">' + L('Skip') + '</button>' : ''}<button class="btn pri">${left ? L('Save and next') : L('Save weight')}</button></div>${left ? `<p class="soft small">${N(left, '1 more driver after this', '{0} more drivers after this')}</p>` : ''}</form>` : ''}
+    ${d.history.length ? `<div class="body"><div class="head"><h3>${L('Weight history')}</h3>${spark(d.history)}</div><ol class="hist">${d.history.map((h, i) => { const p = d.history[i + 1], x = p ? Math.round((h.weight - p.weight) * 10) / 10 : 0; return `<li><span>${dm(h.at, { day: 'numeric', month: 'short', year: 'numeric' })}<small>${esc(h.by)}</small></span><span class="soft num">${x ? (x > 0 ? '+' : '-') + kg(Math.abs(x)) : ''}</span><b class="num">${kg(h.weight)} kg</b></li>`; }).join('')}</ol></div>` : ''}
+    ${admin ? `<details><summary>${L('Edit details')}</summary><form id="di"><label>${L('Name')}<input name="name" required minlength="2" maxlength="80" value="${esc(d.name)}"></label><label>${L('Company')}<input name="party" maxlength="80" value="${esc(d.party)}"></label><div class="acts"><button type="button" class="btn ${d.active ? 'red' : ''}" id="dact">${d.active ? L('Deactivate') : L('Reactivate')}</button><button class="btn pri">${L('Save details')}</button></div></form></details>` : ''}`);
+  if (left) $('#skip', m).onclick = () => driverModal(drivers.find((x) => x.id === queue[0].id), queue.slice(1));
+  const send = async (weight, confirm) => {
+    try { await api('driver', { id: d.id, weight, confirm }); } catch (e) {
+      if (e.code !== 'jump') throw e;
+      return askAgain(e, L('Make sure you typed it right. Save anyway?'), () => send(weight, true), () => { const n = driverModal(d, queue); $('[name=weight]', n).value = weight; });
+    }
+    await driverDone(L('{0}: {1} kg saved', d.name, kg(+weight)), queue);
+  };
+  if (d.active) $('#dw', m).onsubmit = guard((e) => send(e.target.weight.value));
+  if (!admin) return m;
+  $('#di', m).onsubmit = guard(async (e) => { await api('driver', { id: d.id, ...values(e.target) }); await driverDone(L('Details saved')); });
+  $('#dact', m).onclick = guard(async () => { await api('driver', { id: d.id, active: !d.active }); await driverDone(L(d.active ? '{0} deactivated' : '{0} activated', d.name)); });
+  return m;
+}
+const drvText = (name, w) => (w === 0 ? L('No driver on board') : [name, w != null && kg(w) + ' kg'].filter(Boolean).join(', '));
+
+// ---------- ringkasan ----------
+let days = 14;
+const tan = (n) => (n / 1000).toLocaleString('en-MY', { maximumFractionDigits: 1 });
+const dm = (t, o = { day: 'numeric', month: 'short' }) => new Date(t).toLocaleDateString(LOC, o);
+async function summaryPage() {
+  const s = await api('summary?days=' + days);
+  if (page !== 'summary') return;
+  const sum = (k) => s.days.reduce((a, d) => a + d[k], 0);
+  const max = Math.max(...s.days.flatMap((d) => [d.receive, d.dispatch]), 1000) / 1000;
+  const mag = 10 ** Math.floor(Math.log10(max / 4)), step = [1, 2, 2.5, 5, 10].map((x) => x * mag).find((x) => x * 4 >= max), top = step * 4;
+  const every = days > 14 ? 5 : days > 7 ? 2 : 1, h = (v) => `height:${v / 1000 / top * 100}%`;
+  const list = (rows) => rows.map((r) => `<div class="b"><span class="cut">${esc(TR(r.name))}</span><b class="num">${tan(r.net)} t</b><i style="width:${r.net / (rows[0].net || 1) * 100}%"></i></div>`).join('') || '<p class="empty">' + L('No data yet.') + '</p>';
+  $('main').innerHTML = `<div class="head"><h1>${L('Summary')}</h1><div class="chips">${[7, 14, 30].map((d) => `<button data-d="${d}" aria-pressed="${d === days}">${L('{0} days', d)}</button>`).join('')}</div></div>
+    <div class="tiles"><div class="tile t1"><span>${L('Received')}</span><b class="num">${tan(sum('receive'))} t</b><span class="soft small">${L('from suppliers')}</span></div><div class="tile t2"><span>${L('Dispatched')}</span><b class="num">${tan(sum('dispatch'))} t</b><span class="soft small">${L('to customers')}</span></div>
+      <div class="tile"><span>${L('Completed tickets')}</span><b class="num">${kg(s.count)}</b><span class="soft small">${L('{0} on site, {1} in the yard', s.inside, s.yard)}</span></div><div class="tile"><span>${L('Average time')}</span><b class="num">${s.minutes == null ? '–' : s.minutes < 60 ? s.minutes + ' min' : L('{0}h {1}m', Math.floor(s.minutes / 60), s.minutes % 60)}</b><span class="soft small">${L('from in to out')}</span></div></div>
+    <section class="card"><div class="head"><h2>${L('Net weight per day (tonnes)')}</h2><div class="key"><span>${L('Received')}</span><span>${L('Dispatched')}</span></div></div>
+      <div class="chart"><div class="plot" style="--w:${days * 15}px">${[0, 1, 2, 3, 4].map((i) => `<div class="gl" style="bottom:${i * 25}%"><span class="num">${Number((step * i).toPrecision(3))}</span></div>`).join('')}
+      ${s.days.map((d, i) => `<div class="col" tabindex="0" data-i="${i}" aria-label="${dm(d.day)}: ${L('received {0} t, dispatched {1} t', tan(d.receive), tan(d.dispatch))}">${d.receive ? `<i style="${h(d.receive)}"></i>` : '<i style="height:0"></i>'}<i style="${h(d.dispatch)}"></i>${(days - 1 - i) % every ? '' : `<span>${days > 7 ? dm(d.day, { day: 'numeric' }) : dm(d.day)}</span>`}</div>`).join('')}</div></div>
+      <details><summary>${L('View as a table')}</summary><table><thead><tr><th>${L('Date')}</th><th class="n">${L('Received (t)')}</th><th class="n">${L('Dispatched (t)')}</th><th class="n">${L('Tickets')}</th></tr></thead><tbody>${[...s.days].reverse().map((d) => `<tr><td>${dm(d.day)}</td><td class="n num">${tan(d.receive)}</td><td class="n num">${tan(d.dispatch)}</td><td class="n num">${d.count}</td></tr>`).join('')}</tbody></table></details></section>
+    <div class="two"><section class="card body"><h2>${L('Top products')}</h2><div class="bars">${list(s.products)}</div></section><section class="card body"><h2>${L('Top companies')}</h2><div class="bars">${list(s.parties)}</div></section></div>`;
+  $$('[data-d]').forEach((b) => { b.onclick = () => { days = +b.dataset.d; go('summary'); }; });
+  $$('.col').forEach((c) => {
+    c.onmouseenter = c.onfocus = () => {
+      const d = s.days[c.dataset.i], r = c.getBoundingClientRect();
+      $('#tip')?.remove();
+      document.body.insertAdjacentHTML('beforeend', `<div id="tip"><b>${dm(d.day, { weekday: 'long', day: 'numeric', month: 'short' })}</b><br>${L('Received')} ${tan(d.receive)} t<br>${L('Dispatched')} ${tan(d.dispatch)} t<br>${N(d.count, '1 ticket', '{0} tickets')}</div>`);
+      const t = $('#tip');
+      t.style.left = Math.max(8, Math.min(innerWidth - t.offsetWidth - 8, r.left + r.width / 2 - t.offsetWidth / 2)) + 'px'; t.style.top = Math.max(8, r.top - 40) + 'px';
+    };
+    c.onmouseleave = c.onblur = () => $('#tip')?.remove();
+  });
+}
+
+// ---------- rekod ----------
+let filters, range = 0;
+const dayAgo = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d.toLocaleDateString('sv-SE'); };
+async function recordsPage() {
+  filters ||= { q: '', status: '' };
+  if (range !== 'x') { filters.from = dayAgo(range); filters.to = today(); }
+  $('main').innerHTML = `<div class="head"><h1>${L('Records')}</h1><a class="btn" id="csv" download>${L('Download CSV')}</a></div><section class="card body"><div class="chips">${[[0, L('Today')], [6, L('{0} days', 7)], [29, L('{0} days', 30)], ['x', L('Date')]].map(([k, v]) => `<button data-r="${k}" aria-pressed="${k === range}">${v}</button>`).join('')}</div>
+    <form class="filters"><label class="q">${L('Search')}<input name="q" type="search" placeholder="${L('Plate, container, company, DO')}" value="${esc(filters.q)}"></label><label ${range === 'x' ? '' : 'hidden'}>${L('From')}<input name="from" type="date" required value="${filters.from}"></label><label ${range === 'x' ? '' : 'hidden'}>${L('To')}<input name="to" type="date" required value="${filters.to}"></label>
+    <label>Status<select name="status"><option value="">${L('All')}</option>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${filters.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label></form>
+    <p class="soft" id="total"></p><table class="rec"><thead><tr><th>${L('Plate')}</th><th>${L('Ticket')}</th><th>${L('Company and product')}</th><th>${L('In')}</th><th>${L('Out')}</th><th class="n">${L('Weight in')}</th><th class="n">${L('Weight out')}</th><th class="n">Net</th><th>Status</th></tr></thead><tbody></tbody></table><button class="btn" id="more" hidden>${L('Show more')}</button></section>`;
+  let offset = 0, seq = 0;
+  const load = async (more) => {
+    const my = ++seq;
+    if (!more) offset = 0;
+    const qs = new URLSearchParams(filters);
+    $('#csv').href = '/api/export?' + qs + '&lang=' + lang;
+    const r = await api(`tickets?${qs}&offset=${offset}`);
+    if (my !== seq || page !== 'records') return;
+    $('#total').textContent = `${N(r.total, '1 ticket', '{0} tickets')}. ${L('Received {0} kg, dispatched {1} kg.', kg(r.received), kg(r.dispatched))}`;
+    const html = r.rows.map((t) => `<tr data-id="${t.id}" tabindex="0"><td><span class="plate">${esc(t.plate)}</span></td><td class="small hide">${esc(t.ticket_no)}</td><td class="hide">${esc(t.party || '–')}<br><span class="soft small">${esc([VEHICLE[t.vehicle], t.product].filter(Boolean).join(', '))}</span></td><td class="small when"><span class="only cut">${esc([VEHICLE[t.vehicle], t.party, t.product].filter(Boolean).join(', '))}</span><span class="soft">${when2(t.in_at)}</span></td><td class="small hide soft">${when2(t.out_at)}</td><td class="n num hide">${kg(t.in_weight)}</td><td class="n num hide">${kg(t.out_weight)}</td><td class="n num net"><b>${t.net == null ? '–' : kg(t.net) + ' kg'}</b></td><td class="st">${tag(t.status)}</td></tr>`).join('');
+    const tb = $('.rec tbody');
+    if (more) tb.insertAdjacentHTML('beforeend', html); else tb.innerHTML = html || '<tr><td colspan="9" class="empty">' + L('No records match this search.') + '</td></tr>';
+    offset += r.rows.length; $('#more').hidden = offset >= r.total;
+    $$('tr[data-id]').forEach((tr) => { tr.onclick = () => showTicket(+tr.dataset.id).catch((e) => toast(e.message, true)); tr.onkeydown = (e) => { if (e.key === 'Enter') tr.onclick(); }; });
+  };
+  $$('[data-r]').forEach((b) => { b.onclick = () => { range = b.dataset.r === 'x' ? 'x' : +b.dataset.r; go('records'); }; });
+  const f = $('.filters'); let timer;
+  f.onsubmit = (e) => e.preventDefault();
+  f.oninput = () => { if (!f.checkValidity()) return; filters = values(f); clearTimeout(timer); timer = setTimeout(() => load().catch((e) => toast(e.message, true)), 250); };
+  $('#more').onclick = guard(() => load(true));
+  await load();
+}
+async function showTicket(id) {
+  const t = await api('ticket?id=' + id);
+  const src = (s) => (s === 'manual' || s === 'sim' ? ` <span class="tag wait">${SOURCE[s]}</span>` : '');
+  const d = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
+  const c = t.vehicle === 'container', drvLine = (n, w) => (n || w === 0 ? `<br>${esc(drvText(n, w))}` : '');
+  const m = modal(t.ticket_no, `<div class="head"><span class="plate" style="font-size:1.35rem">${esc(t.plate)}</span>${tag(t.status)}</div>
+    ${c ? resultRows(t) : ''}<div class="calc" ${c ? 'hidden' : ''}><div><span class="soft small">Gross</span><b class="num">${kg(t.gross)}</b></div><div><span class="soft small">Tare</span><b class="num">${kg(t.tare)}</b></div><div><span class="soft small">Net (kg)</span><b class="num">${kg(t.net)}</b></div></div>${t.driver_known && t.status !== 'open' ? `<p class="soft small">${L(c ? 'The prime mover weight excludes the driver.' : 'Gross and tare exclude the driver.')}</p>` : t.driver_gap ? GAP : ''}
+    <dl>${d(L('Vehicle'), VEHICLE[t.vehicle])}${c ? '' : d(L('Purpose'), TYPE[t.type])}${d(L('Company'), esc(t.party))}${d(L('Product'), esc(t.product))}${d(L('Driver'), esc([...new Set([t.driver, t.out_driver])].filter(Boolean).join(', ')))}${d(L('DO number'), esc(t.do_no))}${d(L('Notes'), esc(t.remarks))}
+    ${c ? t.weighings.map((w, i) => d(L('Weighing {0}', i + 1), `<b class="num">${kg(w.weight)} kg</b>${src(w.source)}<br><span class="soft small">${esc(loadText(t, w))}${drvLine(w.driver, w.dw)}<br>${when(w.at)}, ${esc(w.by)}</span>`)).join('') + d(L('Out'), t.out_at && when(t.out_at)) : ''}
+    ${c ? '' : d(L('In'), `<b class="num">${kg(t.in_weight)} kg</b>${src(t.in_source)}<br><span class="soft small">${when(t.in_at)}, ${esc(t.in_by)}${drvLine(t.driver, t.in_dw)}</span>`)}
+    ${!c && t.out_at ? d(L('Out'), `<b class="num">${kg(t.out_weight)} kg</b>${src(t.out_source)}<br><span class="soft small">${when(t.out_at)}, ${esc(t.out_by)}${drvLine(t.out_driver ?? t.driver, t.out_dw)}</span>`) : ''}${d(L('Void reason'), esc(t.void_reason))}</dl>
+    <div class="acts">${me.role === 'admin' && t.status !== 'void' ? '<button class="btn red" id="void">' + L('Void ticket') + '</button>' : ''}${c && t.status === 'open' && me.role === 'admin' && t.weighings.length > 1 ? '<button class="btn" id="undo">' + L('Undo last weighing') + '</button>' : ''}<button class="btn pri" id="print">${L('Print slip')}</button></div>`);
+  if ($('#undo', m)) $('#undo', m).onclick = guard(async () => { await api('undo-weighing', { id }); toast(L('Last weighing undone')); go(page); await showTicket(id); });
+  $('#print', m).onclick = () => printSlip(t);
+  if ($('#void', m)) $('#void', m).onclick = () => {
+    const v = modal(L('Void {0}', t.ticket_no), '<p>' + L("The ticket stays in the records as voided and isn't counted in totals.") + '</p><form><label>' + L('Reason') + '<input name="reason" minlength="5" maxlength="200" required></label><button class="btn red save">' + L('Void ticket') + '</button></form>');
+    $('form', v).onsubmit = guard(async (e) => { await api('void', { id, ...values(e.target) }); closeModal(); toast(L('Ticket voided')); go(page); });
+  };
+}
+function printSlip(t) {
+  $('#slip')?.remove();
+  const less = (w) => (t.driver_varies ? (w ? ` (${L('less driver {0} kg', kg(w))})` : L(' (without driver)')) : '');
+  const mark = (s) => (s === 'manual' ? ' (manual)' : s === 'sim' ? L(' (SIMULATED)') : '');
+  document.body.insertAdjacentHTML('beforeend', `<div id="slip"><div class="h"><div><h1>${esc(t.company)}</h1>${esc(t.address)}</div><div style="text-align:right"><b>${L('WEIGHING SLIP')}</b><br>${esc(t.ticket_no)}${t.status === 'void' ? '<br><b>' + L('VOID') + '</b>' : t.status === 'open' ? '<br><b>' + L('STILL ON SITE') + '</b>' : ''}</div></div>
+    <dl><dt>${L('Plate')}</dt><dd><b>${esc(t.plate)}</b></dd><dt>${L('Vehicle')}</dt><dd>${VEHICLE[t.vehicle]}</dd>${t.vehicle === 'container' ? '' : `<dt>${L('Purpose')}</dt><dd>${TYPE[t.type]}</dd>`}<dt>${L('Company')}</dt><dd>${esc(t.party)}</dd><dt>${L('Product')}</dt><dd>${esc(t.product)}</dd><dt>${L('Driver')}</dt><dd>${esc([...new Set([t.driver, t.out_driver])].filter(Boolean).join(', '))}</dd><dt>${L('DO number')}</dt><dd>${esc(t.do_no)}</dd><dt>${L('Notes')}</dt><dd>${esc(t.remarks)}</dd></dl>
+    ${t.vehicle === 'container' ? `<table>${t.weighings.map((w, i) => `<tr><td>${i + 1}. ${esc(loadText(t, w))}${less(w.dw)}${mark(w.source)}</td><td>${full(w.at)}</td><td class="n">${kg(w.weight)} kg</td></tr>`).join('')}</table>
+    <table><tr><td><b>Unit</b></td><td class="n"><b>${L('Empty')}</b></td><td class="n"><b>${L('Loaded')}</b></td><td class="n"><b>${L('Goods')}</b></td></tr><tr><td>${L('Prime mover')}${t.driver_known ? L(' (without driver)') : ''}</td><td class="n">${kg(t.truck)}</td><td></td><td></td></tr>${t.boxes.map((b) => `<tr><td>${KIND[b.kind]} ${esc(b.number)}</td><td class="n">${kg(b.empty_w)}${b.empty_manual != null ? '*' : ''}</td><td class="n">${kg(b.full_w)}</td><td class="n">${kg(b.net)}</td></tr>${b.kind === 'container' && b.joint != null ? `<tr><td colspan="3">${jointText(b)}</td><td class="n">${kg(b.joint)}</td></tr>` : ''}`).join('')}<tr><td colspan="3"><b>${L('GOODS OUT (kg)')}</b></td><td class="n"><b>${kg(t.net)}</b></td></tr></table>` : `<table><tr><td>${L('In')}${less(t.in_dw)}${mark(t.in_source)}</td><td>${full(t.in_at)}</td><td>${esc(t.in_by)}</td><td class="n">${kg(t.in_weight)} kg</td></tr><tr><td>${L('Out')}${less(t.out_dw)}${mark(t.out_source)}</td><td>${full(t.out_at)}</td><td>${esc(t.out_by)}</td><td class="n">${kg(t.out_weight)} kg</td></tr><tr><td colspan="3"><b>${L('NET WEIGHT')}</b></td><td class="n"><b>${kg(t.net)} kg</b></td></tr></table>`}
+    <div class="sign"><div>Operator</div><div>${L('Driver')}</div></div></div>`);
+  print();
+}
+
+
+// ---------- tetapan ----------
+let tab = 'signal';
+async function settingsPage() {
+  clearInterval(pageTimer);
+  const { config: c, protocols } = await api('config');
+  if (page !== 'settings') return;
+  $('main').innerHTML = `<div class="head"><h1>${L('Settings')}</h1><div class="chips">${[['signal', 'Indicator'], ['slip', L('General')], ['users', L('Users')]].map(([k, v]) => `<button data-tab="${k}" aria-pressed="${k === tab}">${v}</button>`).join('')}</div></div><div id="pane"></div>`;
+  $$('[data-tab]').forEach((b) => { b.onclick = () => { tab = b.dataset.tab; go('settings'); }; });
+  await ({ signal: signalTab, slip: slipTab, users: usersTab })[tab](c, protocols);
+}
+const inp = (c, k, label, extra = '', hint = '') => `<label>${label}<input name="${k}" value="${esc(c[k])}" ${extra}>${hint && `<small>${hint}</small>`}</label>`;
+const NUM = 'type="number" required step="any"';
+async function signalTab(c, protocols) {
+  const sel = (k, label, opts) => `<label>${label}<select name="${k}">${opts.map(([v, t]) => `<option value="${v}" ${String(c[k]) === String(v) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
+  let source = c.source === 'sim' ? 'sim' : 'serial';
+  $('#pane').innerHTML = `<div class="two"><form id="cfg" style="gap:20px"><section class="card body"><h2>${L('Connection')}</h2>
+      <div class="grid tight"><button type="button" class="opt" data-s="serial"><span>${L('Real indicator')}<small>${L('Serial or USB cable')}</small></span></button><button type="button" class="opt" data-s="sim"><span>Simulator<small>${L('For training and testing')}</small></span></button></div>
+      <div class="body" id="ser"><label>${L('Serial port')}<input name="serialPath" list="ports" value="${esc(c.serialPath)}" placeholder="COM3"><small id="porthint">${L('Looking for ports…')}</small></label><datalist id="ports"></datalist>
+        <button type="button" class="btn" id="auto">${L('Detect settings automatically')}</button><div id="found" aria-live="polite"></div>
+        <details><summary>${L('Manual serial settings')}</summary><div class="grid tight">${sel('baudRate', 'Baud rate', [...new Set([1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, c.baudRate])].map((x) => [x, x]))}${sel('dataBits', 'Data bits', [[8, 8], [7, 7]])}${sel('parity', 'Parity', [['none', 'None'], ['even', 'Even'], ['odd', 'Odd']])}${sel('stopBits', 'Stop bits', [[1, 1], [2, 2]])}
+        <div class="full">${sel('protocol', L('Data format'), protocols.map((p) => [p.key, esc(TR(p.label))]))}</div><label class="full" id="cust">${L('Regex pattern')}<input name="pattern" value="${esc(c.pattern)}"><small>${L('The first group is the weight in kg.')}</small></label>
+        ${inp(c, 'pollCommand', L('Data request command'), `placeholder="${L('Blank if automatic')}"`, L('Example: {0}', 'P\\r\\n'))}${inp(c, 'pollMs', L('Request interval (ms)'), NUM)}</div></details></div></section>
+    <section class="card body"><h2>${L('When a weight counts as stable')}</h2><div class="grid tight"><label>${L('Stable time (seconds)')}<input name="stableS" ${NUM} value="${c.stableMs / 1000}"><small>${L('The weight stays the same for this long')}</small></label>${inp(c, 'tolerance', L('Tolerance (kg)'), NUM, L('Usually one division, e.g. 10 or 20'))}${inp(c, 'minWeight', L('Minimum weight (kg)'), NUM, L('Anything below this counts as empty'))}${inp(c, 'capacity', L('Capacity (kg)'), NUM, L('Weights above this are rejected'))}</div>
+      <details><summary>${L('Advanced')}</summary><label>${L('Signal lost after (seconds)')}<input name="staleS" ${NUM} value="${c.staleMs / 1000}"><small>${L('Longer than the gap between indicator readings')}</small></label></details></section>
+    <button class="btn pri save">${L('Save settings')}</button></form>
+    <section class="card body"><div class="head"><h2>${L('Current signal')}</h2><span class="tag" id="link"></span></div><p class="num" style="font-size:2.6rem;font-weight:750;line-height:1.1" id="now"></p><p class="soft small" id="counts"></p><p class="note" id="fmt"></p><details><summary>${L('Raw data')}</summary><div class="body"><pre id="raw"></pre><pre id="hex"></pre></div></details></section></div>`;
+  const f = $('#cfg');
+  const sync = () => { press('[data-s]', (b) => b.dataset.s === source); $('#ser').hidden = source !== 'serial'; $('#cust').hidden = f.protocol.value !== 'custom'; };
+  $$('[data-s]').forEach((b) => { b.onclick = () => { source = b.dataset.s; sync(); }; });
+  f.onchange = sync; sync();
+  const save = async (extra = {}) => {
+    const { stableS, staleS, ...v } = values(f);
+    await api('config', { ...v, source, stableMs: stableS * 1000, staleMs: staleS * 1000, ...extra });
+    toast(L('Settings saved'));
+  };
+  f.onsubmit = guard(() => save());
+  $('#auto').onclick = guard(async () => {
+    const path = f.serialPath.value.trim();
+    if (!path) throw new Error(L('Choose a serial port'));
+    $('#auto').disabled = true;
+    $('#found').innerHTML = '<p class="note" style="display:flex;gap:12px;align-items:center"><span class="spin"></span>' + L('Listening to the indicator at each speed. This usually takes under half a minute.') + '</p>';
+    try {
+      const r = await api('autodetect', { path });
+      if (!$('#found')) return;
+      if (!r.found) { $('#found').innerHTML = `<p class="note wait">${r.heard ? L("Data received, but the format isn't recognised. Open \"Raw data\" and check the indicator manual.") : L('No data received. Check the cable and set the indicator output to continuous. If the indicator needs a command, fill in "Data request command".')}</p>`; return; }
+      const S = r.settings;
+      $('#found').innerHTML = `<div class="note ok body"><p><b>${L('Found.')}</b> ${S.baudRate} baud, ${esc(TR(r.label))}.</p><p>${L('The indicator now shows {0}. Is that right?', `<b class="num">${kg(r.weight)} kg</b>`)}</p><div class="acts"><button type="button" class="btn pri" id="use">${L('Yes, use these settings')}</button></div></div>`;
+      $('#use').onclick = guard(async () => { for (const k in S) f[k].value = S[k]; await save({ pollCommand: '' }); f.pollCommand.value = ''; $('#found').innerHTML = ''; });
+    } catch (e) { if ($('#found')) $('#found').innerHTML = `<p class="note err">${esc(e.message)}</p>`; } finally { if ($('#auto')) $('#auto').disabled = false; }
+  });
+  api('ports').then((p) => { if (!$('#ports')) return; $('#ports').innerHTML = p.map((x) => `<option value="${esc(x.path)}">${esc(x.name)}</option>`).join(''); $('#porthint').textContent = p.length ? L('Found: {0}', p.map((x) => x.path).join(', ')) : L('No ports found. Plug in the cable, or type a port name such as COM3.'); if (p.length === 1 && c.source === 'sim') f.serialPath.value = p[0].path; }).catch(() => {});
+  const diag = async () => {
+    const r = await api('diagnose').catch(() => null);
+    if (!r || !$('#raw')) return;
+    const on = live.link?.connected, b = r.detected[0];
+    $('#link').className = 'tag ' + (on ? 'ok' : 'err'); $('#link').textContent = on ? L('Connected') : L('Disconnected');
+    $('#now').textContent = live.value == null ? '– – –' : kg(live.value) + ' kg';
+    $('#counts').textContent = (live.link?.error && TR(live.link.error)) || L('{0} good readings, {1} rejected, {2} reconnects', kg(live.good), kg(live.bad), live.link?.reconnects ?? 0);
+    $('#raw').textContent = r.text || L('No data yet'); $('#hex').textContent = r.hex;
+    $('#fmt').textContent = b ? `Format: ${TR(b.label)}` : r.text ? L('Format not recognised yet. Check the baud rate and parity.') : L('Waiting for data from the indicator.');
+  };
+  diag(); pageTimer = setInterval(diag, 1000);
+}
+async function slipTab(c) {
+  $('#pane').innerHTML = `<form class="card" style="max-width:620px"><h2>${L('System and company')}</h2>${inp(c, 'system', L('System name'), 'required maxlength="40"', L('Shown on the login page, menu and browser tab'))}${inp(c, 'company', L('Company name'), 'required', L('Shown on printed slips'))}${inp(c, 'address', L('Address'))}<button class="btn pri save">${L('Save')}</button></form>`;
+  $('#pane form').onsubmit = guard(async (e) => { const v = values(e.target); await api('config', v); company = v.company; system = document.title = v.system; $('.brand span').innerHTML = brand(); toast(L('Details saved')); });
+}
+async function usersTab() {
+  const users = await api('users');
+  if (!$('#pane')) return;
+  $('#pane').innerHTML = `<section class="card body" style="max-width:720px"><div class="head"><h2>${L('Users')}</h2><button class="btn pri" id="add">${L('Add user')}</button></div><div>${users.map((u) => `<div style="padding:13px 0;border-top:1px solid var(--line);display:flex;gap:12px;align-items:center"><span class="ava">${esc(u.name[0].toUpperCase())}</span><span style="flex:1;min-width:0;overflow-wrap:anywhere"><b>${esc(u.name)}</b> ${u.active ? '' : '<span class="tag">' + L('Inactive') + '</span>'}<br><span class="soft small">${esc(u.username)}, ${u.role}</span></span><button class="btn" data-u="${u.id}">${L('Manage')}</button></div>`).join('')}</div></section>`;
+  $('#add').onclick = () => {
+    const m = modal(L('Add user'), '<form><label>' + L('Name') + '<input name="name" required></label><label>Username<input name="username" required autocapitalize="none" autocomplete="off"></label><label>Password<input name="password" type="password" minlength="8" required autocomplete="new-password"><small>' + L('At least 8 characters') + '</small></label><label>' + L('Role') + '<select name="role"><option value="operator">' + L('Operator: weigh and view records') + '</option><option value="admin">' + L('Admin: full access') + '</option></select></label><button class="btn pri save">' + L('Add user') + '</button></form>');
+    $('form', m).onsubmit = guard(async (e) => { await api('users', values(e.target)); closeModal(); toast(L('User added')); go('settings'); });
+  };
+  $$('[data-u]').forEach((b) => { b.onclick = () => {
+    const u = users.find((x) => x.id === +b.dataset.u);
+    const m = modal(u.name, `<form><label>${L('New password')}<input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button class="btn pri save">${L('Change password')}</button></form>${u.id === me.id ? '' : `<button class="btn ${u.active ? 'red' : ''}" id="act">${u.active ? L('Deactivate account') : L('Activate account')}</button>`}`);
+    const send = async (x, msg) => { await api('users/update', { id: u.id, ...x }); closeModal(); toast(msg); go('settings'); };
+    $('form', m).onsubmit = guard((e) => send(values(e.target), L('Password changed')));
+    if ($('#act', m)) $('#act', m).onclick = guard(() => send({ active: !u.active }, u.active ? L('Account deactivated') : L('Account activated')));
+  }; });
+}
+start().catch((e) => { $('#app').innerHTML = `<p class="empty">${esc(e.message)}. <a href="/">${L('Try again')}</a></p>`; });

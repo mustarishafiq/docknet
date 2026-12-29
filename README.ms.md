@@ -1,0 +1,85 @@
+# DockNet
+
+[English](README.md)
+
+Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian menyimpan weigh in dan weigh out.
+
+![Demo: lori ditimbang masuk dengan muatan, kemudian keluar kosong, dan tiket menunjukkan berat bersih](docs/images/demo.gif)
+
+- Skrin bertukar hijau hanya apabila berat stabil dan boleh disimpan
+- Lori, tank dan treler, dengan berat setiap kontena dan barang di dalamnya
+- Senarai yard untuk kontena dan badan yang ditinggalkan, boleh diambil oleh mana-mana lori
+- Berat pemandu setiap minggu, ditolak daripada berat lori
+- Tiket, slip cetak, CSV dan ringkasan harian, dalam English dan Melayu
+- Berfungsi tanpa internet, pada PC di sebelah weighbridge
+
+> Masih baharu: sudah diuji dengan simulator, belum dengan indicator sebenar. Bandingkan berat dahulu sebelum bergantung padanya.
+
+Nama dan angka dalam gambar ialah data contoh. Lebih banyak gambar ada dalam [README English](README.md).
+
+## Mula
+
+1. Pasang Node.js 22.13 atau lebih baharu pada PC yang bersambung dengan indicator.
+2. Windows: klik dua kali `start.bat`. Sistem lain: `npm install` kemudian `npm start`.
+3. Buka http://localhost:8080 dan cipta akaun admin.
+
+Sistem bermula dengan simulator. Untuk PC atau telefon lain dalam rangkaian yang sama, set `HOST=0.0.0.0` sebelum mula. Trafik tidak disulitkan (HTTP), jadi guna dalam rangkaian dalaman sahaja.
+
+### Naik taraf
+
+1. Tutup sistem lama dan simpan satu salinan folder `data`.
+2. Ekstrak versi baharu ke folder baharu, kemudian salin folder `data` lama ke dalamnya.
+3. Buka `start.bat` dalam folder baharu. Database dikemas kini sendiri. Pemasangan pertama dalam folder baharu perlu internet.
+
+| Variable | Asal | Kegunaan |
+|---|---|---|
+| `HOST` | `127.0.0.1` | Alamat server |
+| `PORT` | `8080` | Port web |
+| `DATA_DIR` | `./data` | Lokasi database dan backup |
+
+## Bahasa dan nama sistem
+
+- Bahasa asal ialah English. Tukar kepada **Melayu** pada halaman log masuk, di menu sisi, atau di **More** pada telefon. Pilihan disimpan pada browser itu sahaja.
+- Slip dan CSV mengikut bahasa yang sedang dipilih.
+- Nama sistem dan nama syarikat boleh ditukar di **Tetapan > Umum**. Slip menggunakan nama syarikat.
+- Terjemahan disimpan dalam `public/lang.js`.
+
+## Sambung indicator sebenar
+
+1. Pasang kabel serial/USB dan tetapkan output indicator kepada *continuous*. Tutup perisian lain yang menggunakan port COM yang sama.
+2. Buka **Tetapan > Indicator**, pilih **Indicator sebenar** dan port, kemudian tekan **Kesan tetapan automatik**.
+3. Bandingkan berat yang dijumpai dengan paparan indicator, kemudian tekan **Betul, guna tetapan ini**.
+
+Jika tidak dijumpai, buka **Tetapan serial manual** dan isi nilai daripada manual indicator. **Data mentah** menunjukkan apa yang diterima.
+
+Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan indicator untuk beberapa berat, termasuk kosong dan bermuatan penuh.
+
+## Lori, treler, kontena dan tank
+
+- **Lori dan tank:** dua timbangan, masuk dan keluar. Berat barang ialah bezanya.
+- **Treler / kontena:** timbang setiap kali muatan berubah, dan pilih apa yang ada pada lori ketika itu. Kepala lori, badan dan setiap kontena ialah unit berasingan. Kontena atau badan yang ditinggalkan muncul di **Yard** dan boleh diambil oleh mana-mana lori, termasuk lori yang sama.
+- Berat barang = berat berisi - berat kosong bagi unit yang sama. Kepala lori ditimbang pada setiap lawatan, jadi perbezaan antara lori tidak menjejaskan kiraan.
+- Jika badan dan kontena ditinggalkan serta diambil bersama, berat barang masih dapat dikira walaupun kedua-duanya tidak pernah ditimbang berasingan.
+- Untuk berat setiap satu bagi dua kontena, tinggalkan atau ambil satu demi satu dan timbang selepas setiap satu. Jika tidak cukup timbangan, sistem menyatakan apa yang belum diketahui dan tidak meneka.
+
+## Pemandu
+
+- Daftar pemandu dan timbang mereka setiap minggu di halaman **Pemandu**. Pemandu yang beratnya sudah tujuh hari ditanda **Perlu timbang**. Operator boleh rekod berat; tukar nama dan nyahaktifkan untuk admin sahaja.
+- Pilih pemandu pada setiap timbangan. Beratnya ditolak daripada berat lori. Tanda **Pemandu turun semasa ditimbang** jika tiada pemandu di atas lori.
+- Tiket menyimpan berat pemandu pada masa itu. Kemas kini mingguan tidak mengubah tiket lama atau lori yang masih di dalam.
+- Pemandu yang sama masuk dan keluar tidak mengubah berat barang. Jika pemandu bertukar atau turun, bezanya dikira.
+- Jika berat salah seorang pemandu belum ada, berat pemandu tidak ditolak langsung dan sistem memberi amaran apabila ia menjejaskan kiraan.
+
+## Cara berat disahkan
+
+- Frame rosak atau tidak lengkap ditolak. Checksum disemak bagi format yang memilikinya.
+- Median tiga bacaan membuang satu bacaan yang melompat akibat gangguan.
+- Berat mesti kekal dalam toleransi sepanjang tempoh stabil.
+- Server mengambil berat sendiri. Browser tidak boleh menghantar nilai berat, kecuali entri manual oleh admin yang ditanda pada tiket.
+- Selepas simpan, kenderaan mesti turun sebelum berat seterusnya boleh direkod.
+
+## Data
+
+Database: `data/weighbridge.db`. Backup harian: `data/backup/` (30 terakhir). Salin folder backup ke lokasi lain juga, kerana kerosakan disk akan melibatkan kedua-duanya.
+
+Test: `npm test`
