@@ -156,7 +156,7 @@ const mini = (v) => `<span class="mini"><img src="${PIC[v]}.webp" alt=""></span>
 const ICON = {
   weigh: '<path d="M5 20h14L16.500 9h-9zM12 9V5m-3 0h6"/>', summary: '<path d="M4 20V11M10 20V4M16 20v-7M21 20H2"/>',
   yard: '<path d="M3 7h18v10H3zM7.500 10.500v3M12 10.500v3M16.500 10.500v3"/>',
-  drivers: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>', more: '<path d="M5 7h14M5 12h14M5 17h14"/>', out: '<path d="M14 4H5v16h9M10 12h11M17 8l4 4-4 4"/>',
+  drivers: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>', more: '<path d="M5 7h14M5 12h14M5 17h14"/>', exit: '<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="2"/><circle cx="17.500" cy="18" r="2"/>', out: '<path d="M14 4H5v16h9M10 12h11M17 8l4 4-4 4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', merge: '<path d="M6 4v4c0 4 6 4 6 8v4M18 4v4c0 4-6 4-6 8"/>', back: '<path d="M10 6l-6 6 6 6M4 12h16"/>', print: '<path d="M7 9V4h10v5M7 17H4V9h16v8h-3M7 14h10v6H7z"/>', undo: '<path d="M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3"/>',
   eye: '<path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/>', off: '<path d="M4 4l16 16M9.5 6.4A9 9 0 0 1 12 6c5.5 0 9 6 9 6a16 16 0 0 1-2.5 3.1M6 8a15 15 0 0 0-3 4s3.5 6 9 6a9 9 0 0 0 3-.5"/>', trash: '<path d="M5 7h14M10 4h4M7 7l1 13h8l1-13"/>', ban: '<circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/>',
   lists: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>', fix: '<path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/>',
@@ -402,7 +402,7 @@ function rest() {
   const c = mode() === 'container', n = picked?.weighings?.length;
   $('#step').textContent = c ? (picked ? L('Weighing {0}', n ? n + 1 : '') : L('Weighing {0}', 1)) : picked ? 'Weigh out' : 'Weigh in';
   $('#no').innerHTML = picked ? `<span class="soft small">${esc(picked.ticket_no)}</span>` : '';
-  const drv = `<div id="nhint" aria-live="polite"></div><div class="drv"><label>${L('Driver')}<input name="driver" list="l-driver" maxlength="80" value="${esc(picked?.driver || '')}" placeholder="${L('Driver name')}"></label><div id="drvinfo" aria-live="polite"></div><label class="check"><input type="checkbox" name="driver_off">${L('Driver got out for this weighing')}</label></div>`;
+  const drv = `<div id="nhint" aria-live="polite"></div><div class="drv"><label>${L('Driver')}<input name="driver" list="l-driver" maxlength="80" value="${esc(picked?.driver || '')}" placeholder="${L('Driver name')}"></label><div id="drvinfo" aria-live="polite"></div><label class="check"><span>${L('Driver got out for this weighing')}</span><input type="checkbox" role="switch" name="driver_off"></label></div>`;
   const more = `<details><summary>${L('DO number and notes')}</summary><div class="grid tight"><label>${L('DO number')}<input name="do_no" maxlength="80"></label><label class="full">${L('Notes')}<input name="remarks" maxlength="240"></label></div></details>`;
   const pickv = `<div class="pickv">${Object.entries({ lori: L('Lorry'), container: L('Trailer'), tank: L('Tanker') }).map(([k, v]) => `<button type="button" data-v="${k}" aria-pressed="${k === vehicle}">${mini(k)}<span>${v}</span></button>`).join('')}</div>`;
   $('#rest').innerHTML = (c ? `${picked ? (n ? `<ol class="steps">${picked.weighings.map((w) => `<li><b class="num">${kg(w.weight)} kg</b><span class="soft small">${esc(loadText(picked, w))}</span></li>`).join('')}</ol>` : '') : pickv + '<label>' + L('Company') + '<input name="party" list="l-party" maxlength="80"></label>'}
@@ -411,7 +411,7 @@ function rest() {
       <div class="grid tight"><label>${L('DO number')}<input name="do_no" maxlength="80" value="${esc(picked.do_no)}"></label><label>${L('Notes')}<input name="remarks" maxlength="240" value="${esc(picked.remarks)}"></label></div>`
     : `${pickv}<div class="pickt"><button type="button" data-t="receive"><i aria-hidden="true">↓</i><span>${L('Delivery')}<small>${L('Arrives loaded')}</small></span></button><button type="button" data-t="dispatch"><i aria-hidden="true">↑</i><span>${L('Collection')}<small>${L('Arrives empty')}</small></span></button></div>
       <div class="grid tight"><label><span id="pl"></span><input name="party" list="l-party" maxlength="80"></label><label>${L('Product')}<input name="product" list="l-product" maxlength="80"></label></div>${drv}${more}`)
-    + `${c && n ? '<button type="button" class="btn" id="finish">' + L('Lorry leaves without weighing again') + '</button>' : ''}${me.role === 'admin' ? '<button type="button" class="link" id="manual" style="justify-self:center">' + L('Enter weight manually') + '</button>' : ''}`;
+    + `${c && n ? '<button type="button" class="btn" id="finish">' + svg('exit') + L('Lorry leaves without weighing again') + '</button>' : ''}${me.role === 'admin' ? '<button type="button" class="link" id="manual" style="justify-self:center">' + svg('fix') + L('Enter weight manually') + '</button>' : ''}`;
   $('#foot').innerHTML = '<button class="btn pri save" id="save"></button>'; showNet(null);
   const df = $('#work'); df.driver.oninput = () => { driverInfo(); paint(); }; df.driver_off.onchange = () => { driverInfo(); paint(); };
   $$('#rest [data-t]').forEach((b) => { b.onclick = () => { chose = true; setType(b.dataset.t); }; });
