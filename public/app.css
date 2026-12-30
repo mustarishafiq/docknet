@@ -289,7 +289,6 @@ input[list]::-webkit-calendar-picker-indicator{color:transparent;display:block!i
 .people:has(>:nth-child(4):last-child),.ocards:has(>:nth-child(4):last-child){grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr))}
 @media(min-width:900px){#pane .save{width:auto;min-width:190px;min-height:50px;font-size:1rem;justify-self:start;padding-inline:26px}}
 @media(max-width:640px){.filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.filters .q{grid-column:1/-1}.filters label:nth-child(even of :not([hidden])):nth-last-child(1 of :not([hidden])){grid-column:1/-1}}
-.sl{container-type:inline-size}@container(max-width:300px){.lt img{display:none}}
 @media(max-width:640px){.pickb.short{grid-template-columns:repeat(3,minmax(0,1fr))!important}.pickb.short .opt{flex-direction:column;justify-content:center;gap:5px;text-align:center;min-height:72px;padding:9px 6px}}
 @media(max-width:400px){.acts:has(>:nth-child(2):last-child){flex-wrap:nowrap}.acts:has(>:nth-child(2):last-child)>.btn{flex:1 1 0;min-width:min-content;padding-inline:8px;gap:7px;white-space:normal;line-height:1.2;font-size:.95rem}.pt:has(.tag){grid-column:1/-1}.pt:has(.tag)~.spark{display:none}}
 .week.calm{background:#dfe8fb}.acts.even{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.acts.even>:only-child,.acts.even>:last-child:nth-child(odd){grid-column:1/-1}@media(min-width:641px) and (max-width:1000px){.pickb.short .opt{flex-direction:column;justify-content:center;gap:5px;text-align:center;padding:9px 6px}}.acts.even>.btn{white-space:nowrap;padding-inline:12px}.picks.fresh .row{opacity:1}.picks.fresh{max-height:min(250px,34vh)}@media(max-width:400px){.acts.even>.btn{white-space:normal;line-height:1.2;font-size:.95rem;padding-inline:8px}}
@@ -359,3 +358,5 @@ a.link{text-decoration:none}[data-acc][hidden]~label{grid-column:1/-1!important}
 @media(max-width:480px){.slots{grid-template-columns:minmax(0,1fr)}}
 .autot{width:100%;border-collapse:collapse;table-layout:fixed}.autot tr>*{border:0!important}.autot tbody tr{border-top:1px solid var(--line)}.autot tbody th{text-align:left;padding-left:0}.autot thead th{padding-top:0}
 .link[data-drop]{justify-self:start;justify-content:flex-start;padding-left:0}
+/* Kad weighbridge yang sempit: gambar lori tidak menindih berat */
+.sl .lt{container-type:inline-size}@container (max-width:170px){.sl .lt img{display:none}}
