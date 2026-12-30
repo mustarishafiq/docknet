@@ -76,7 +76,7 @@ module.exports = (AppError) => ({
       this.setKv('hub_lists', str(64)(ver));
     });
   },
-  partyFields() { return ['address', 'phone', 'email', 'tin', 'id_type', 'id_no', 'sst', 'city', 'postcode', 'state', 'country', 'selfb']; },
+  partyFields() { return ['address', 'phone', 'email', 'tin', 'id_type', 'id_no', 'sst', 'city', 'postcode', 'state', 'country', 'selfb', 'acc_code']; },
 
   // --- di ibu pejabat ---
   hubLists() {

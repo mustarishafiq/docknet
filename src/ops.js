@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { near } = require('./plate');
+const { can } = require('./roles');
 const SIGNAL = ['source', 'serialPath', 'baudRate', 'dataBits', 'parity', 'stopBits', 'tcpHost', 'tcpPort', 'protocol', 'pattern', 'pollCommand', 'pollMs', 'stableMs', 'tolerance', 'minWeight', 'capacity', 'staleMs'];
 const key = () => crypto.randomBytes(16).toString('hex');
 const kg = (n) => (Math.round(n * 10) / 10).toLocaleString('en-US');
@@ -50,12 +51,12 @@ module.exports = (AppError, DEFAULTS) => ({
         if (this.scales().length < 2) throw new AppError(409, 'last', 'Keep at least one weighbridge');
         if (this.get("SELECT 1 FROM tickets WHERE status='open' AND in_scale=?", id)) throw new AppError(409, 'in_use', 'Lorries weighed in here are still on site. Weigh them out first.');
       }
-      if (!old) id = Number(this.run('INSERT INTO scales (name,site,prefix,config,display_key,plate_key) VALUES (?,?,?,?,?,?)', f.name, f.site, f.prefix, JSON.stringify(pick({ ...DEFAULTS, source: 'sim' })), key(), key()).lastInsertRowid);
-      else for (const [k, v] of Object.entries(f)) this.run(`UPDATE scales SET ${{ name: 'name', site: 'site', prefix: 'prefix', calib: 'calib', active: 'active', config: 'config', cameras: 'cameras', io: 'io', display_key: 'display_key', plate_key: 'plate_key' }[k]}=? WHERE id=?`, typeof v === 'object' ? JSON.stringify(v) : typeof v === 'boolean' ? +v : v, id);
+      if (!old) id = Number(this.run('INSERT INTO scales (name,site,prefix,config,display_key,plate_key,kiosk_key) VALUES (?,?,?,?,?,?,?)', f.name, f.site, f.prefix, JSON.stringify(pick({ ...DEFAULTS, source: 'sim' })), key(), key(), key()).lastInsertRowid);
+      else for (const [k, v] of Object.entries(f)) this.run(`UPDATE scales SET ${{ name: 'name', site: 'site', prefix: 'prefix', calib: 'calib', active: 'active', config: 'config', cameras: 'cameras', io: 'io', display_key: 'display_key', plate_key: 'plate_key', kiosk: 'kiosk', kiosk_key: 'kiosk_key' }[k]}=? WHERE id=?`, typeof v === 'object' ? JSON.stringify(v) : typeof v === 'boolean' ? +v : v, id);
       const flat = (s) => ({ ...s.config, name: s.name, site: s.site, prefix: s.prefix, calib: s.calib, active: !!s.active });
       const now = this.scale(id), changes = old ? this.changes(flat(old), flat(now)) : {};
       if (f.cameras) changes.cameras = [old.cameras.length, now.cameras.length];
-      this.audit(user.username, 'scale', null, { name: now.name, add: !old, changes, io: !!f.io, key: !!(f.display_key || f.plate_key) });
+      this.audit(user.username, 'scale', null, { name: now.name, add: !old, changes, io: !!f.io, key: !!(f.display_key || f.plate_key || f.kiosk_key) });
       return now;
     });
   },
@@ -73,7 +74,7 @@ module.exports = (AppError, DEFAULTS) => ({
     const t = this.ticket(id), max = this.limitOf(t.plate, t.vehicle), by = max ? Math.round((weight - max) * 1000) / 1000 : 0;
     if (by <= 0) return null;
     const text = `${t.plate} weighs ${kg(weight)} kg, ${kg(by)} kg over its limit of ${kg(max)} kg.`;
-    if (leaving && this.rules.overAdmin && user.role !== 'admin') throw new AppError(409, 'heavy_stop', `${text} Only an admin can let it leave.`);
+    if (leaving && this.rules.overAdmin && !can(user, 'fix')) throw new AppError(409, 'heavy_stop', `${text} Only an admin or supervisor can let it leave.`);
     this.run('UPDATE tickets SET over_by=MAX(COALESCE(over_by,0),?) WHERE id=?', by, id);
     return ['heavy', text];
   },
@@ -186,8 +187,8 @@ module.exports = (AppError, DEFAULTS) => ({
   // Barang yang selesai dalam satu tempoh, asas laporan. Sama seperti kiraan Ringkasan.
   goods({ from, to, ids }) {
     const at = this.inScales(ids, 't.in_scale'), sim = this.rules.withSim;
-    return [...this.all(`SELECT t.ticket_no,t.plate,t.type,t.party,t.product,t.out_at at,t.net,t.cut,'' unit,t.gross,t.tare FROM tickets t WHERE t.status='closed' AND t.vehicle<>'container' AND t.out_at>=? AND t.out_at<? ${sim ? '' : "AND t.in_source<>'sim' AND COALESCE(t.out_source,'')<>'sim'"} ${at}`, from, to),
-      ...this.all(`SELECT o.ticket_no,o.plate,b.type,b.party,b.product,b.out_at at,b.net,b.cut,b.number unit,b.full_w gross,b.empty_w tare FROM boxes b JOIN tickets o ON o.id=b.out_ticket JOIN tickets t ON t.id=b.in_ticket WHERE b.status='out' AND b.net IS NOT NULL AND b.out_at>=? AND b.out_at<? ${sim ? '' : 'AND b.sim=0'} ${at}`, from, to)].sort((a, b) => a.at - b.at);
+    return [...this.all(`SELECT t.ticket_no,t.plate,t.type,t.party,t.product,t.out_at at,t.net,t.cut,'' unit,t.gross,t.tare,t.id,t.in_at,COALESCE(NULLIF(t.out_driver,''),t.driver) driver FROM tickets t WHERE t.status='closed' AND t.vehicle<>'container' AND t.out_at>=? AND t.out_at<? ${sim ? '' : "AND t.in_source<>'sim' AND COALESCE(t.out_source,'')<>'sim'"} ${at}`, from, to),
+      ...this.all(`SELECT o.ticket_no,o.plate,b.type,b.party,b.product,b.out_at at,b.net,b.cut,b.number unit,b.full_w gross,b.empty_w tare,o.id,o.in_at,COALESCE(NULLIF(o.out_driver,''),o.driver) driver FROM boxes b JOIN tickets o ON o.id=b.out_ticket JOIN tickets t ON t.id=b.in_ticket WHERE b.status='out' AND b.net IS NOT NULL AND b.out_at>=? AND b.out_at<? ${sim ? '' : 'AND b.sim=0'} ${at}`, from, to)].sort((a, b) => a.at - b.at);
   },
 
   // --- plat daripada kamera: padankan dengan lori yang dikenali ---

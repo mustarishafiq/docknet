@@ -15,6 +15,10 @@ const { autodetect, serialListener } = require('./autodetect');
 const I18N = require('../public/lang');
 const { PROTOCOLS, createDecoder, detect } = require('./protocols');
 const moreRoutes = require('./routes');
+const counterRoutes = require('./counter');
+const { can, allows, ROLES } = require('./roles');
+const { xlsx, TYPE: XLSX } = require('./xlsx');
+const wa = require('./whatsapp');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.woff2': 'font/woff2' };
@@ -60,7 +64,7 @@ function validateSignal(c) {
   return out;
 }
 
-function createApp({ dir, miHosts }) {
+function createApp({ dir, miHosts, waHost }) {
   const store = new Store(dir);
   let config = store.config(), detecting = false, closed = false;
   const units = new Map(), clients = new Set(), exposed = !['127.0.0.1', 'localhost', '::1'].includes(process.env.HOST || '127.0.0.1');
@@ -73,19 +77,20 @@ function createApp({ dir, miHosts }) {
     for (const r of rows) { const u = units.get(r.id); if (u) u.configure(r); else units.set(r.id, new Scale(r, store, () => ({ url: config.plateUrl, token: config.plateToken }))); }
     rules();
   }
-  const rules = () => { store.rules = { withSim: allSim(), tareLimit: config.tareLimit, tareDays: config.tareDays, expDays: config.expDays, limits: { lori: config.limitLori, tank: config.limitTank, container: config.limitContainer }, overAdmin: config.overAdmin, slotMinutes: config.slotMinutes, slotMax: config.slotMax, hook: config.hookUrl, mailSlips: config.mailSlips && !!config.smtpHost }; };
+  const rules = () => { store.rules = { withSim: allSim(), tareLimit: config.tareLimit, tareDays: config.tareDays, expDays: config.expDays, limits: { lori: config.limitLori, tank: config.limitTank, container: config.limitContainer }, overAdmin: config.overAdmin, slotMinutes: config.slotMinutes, slotMax: config.slotMax, hook: config.hookUrl, auto: { mail: config.smtpHost && config.mailFrom ? [config.mailSlips && 'slip', config.mailInvoices && 'invoice', config.mailStatements && 'statement'].filter(Boolean) : [], wa: wa.ready(config) ? [config.waSlips && 'slip', config.waInvoices && 'invoice', config.waStatements && 'statement'].filter(Boolean) : [] } }; };
 
   // Paparan luar: hanya berat, arahan dan plat yang dipanggil. Tiada butiran lain.
   const shown = (u, s) => {
     const t = s.status === 'locked' ? store.get('SELECT plate,over_by FROM tickets WHERE id=?', u.lock) : null;
     return { status: s.status, value: s.value, plate: t?.plate || s.plate?.text || '', over: !!t?.over_by, name: u.row.name, company: config.company, next: config.modQueue ? store.all("SELECT plate,no,status FROM bookings WHERE site=? AND status IN ('called','waiting') ORDER BY status='called' DESC, CASE WHEN status='called' THEN -called_at ELSE arrived_at END LIMIT 6", u.row.site) : [] };
   };
+  const outer = (u) => [u.row.display_key, u.row.kiosk && u.row.kiosk_key].filter(Boolean); // kunci skrin luar dan kiosk
   const broadcast = setInterval(() => {
     for (const u of units.values()) {
       const s = u.tick(), mine = [...clients].filter((c) => c.unit === u.id); if (!mine.length) continue;
       const msg = `data: ${JSON.stringify(s)}\n\n`, pub = mine.some((c) => c.key) ? `data: ${JSON.stringify(shown(u, s))}\n\n` : '';
       for (const c of mine) {
-        if (c.key ? c.key !== u.row.display_key : !store.session(c.token)) { c.res.end(); clients.delete(c); } else if (c.res.writableLength < 65536) c.res.write(c.key ? pub : msg);
+        if (c.key ? !outer(u).includes(c.key) : !store.session(c.token)) { c.res.end(); clients.delete(c); } else if (c.res.writableLength < 65536) c.res.write(c.key ? pub : msg);
       }
     }
     for (const c of clients) if (!units.has(c.unit)) { c.res.end(); clients.delete(c); }
@@ -121,7 +126,12 @@ function createApp({ dir, miHosts }) {
         store.setKv('reportDay', day()); const from = new Date(now).setHours(0, 0, 0, 0);
         for (const to of config.reportTo.split(/[,;\s]+/).filter(Boolean)) store.addJob('report', to, { from, to: from + 864e5 });
       }
-      for (let j; !closed && (j = store.nextJob());) { let err = null; try { await runJob(store, config, j); } catch (e) { err = reason(e); } if (!closed) store.jobDone(j, err); }
+      const month = now.toLocaleDateString('sv-SE').slice(0, 7);
+      if ((config.mailStatements || config.waStatements) && config.modInvoices && now.getDate() <= 7 && store.kv('stmtMonth') !== month) {
+        store.setKv('stmtMonth', month); const from = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime(), to = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+        for (const r of store.ageing('dispatch', to).rows) if (r.total > 0) store.tell('statement', store.get('SELECT email,phone FROM parties WHERE name=?', r.party), { type: 'dispatch', party: r.party, from, to });
+      }
+      for (let j; !closed && (j = store.nextJob());) { let err = null; try { await runJob(store, config, j, waHost); } catch (e) { err = reason(e); } if (!closed) store.jobDone(j, err); }
     } catch (e) { if (!closed) console.error('Sending:', e.message); } finally { working = false; }
   }, 2000);
 
@@ -129,7 +139,7 @@ function createApp({ dir, miHosts }) {
   function capture(body, user) {
     const u = unit(body.scale), { config: c } = u;
     if (body.manual) {
-      need(user.role === 'admin', 'Only an admin can enter a manual weight');
+      need(can(user, 'fix'), 'Only an admin or supervisor can enter a manual weight');
       const why = text(body.manual.reason, 200);
       need(why.length >= 5, 'Enter why the weight is entered manually');
       return { value: numberIn(body.manual.weight, c.minWeight, c.capacity, 'Weight'), source: 'manual', raw: why, scale: u.id };
@@ -178,11 +188,14 @@ function createApp({ dir, miHosts }) {
   // Nama pesanan dan weighbridge bagi satu tiket, serta beza daripada berat pada DO.
   const ticketExtra = (id) => { const t = store.ticket(id), name = (n) => { const s = store.get('SELECT name,site FROM scales WHERE id=?', n); return s ? [s.name, s.site].filter(Boolean).join(', ') : ''; }, one = store.get('SELECT COUNT(*) n FROM scales').n < 2;
     return { order_no: t.order_id ? store.get('SELECT no FROM orders WHERE id=?', t.order_id)?.no ?? '' : '', in_scale_name: one ? '' : name(t.in_scale), out_scale_name: one || !t.out_scale ? '' : name(t.out_scale), do_limit: config.doLimit, contact: store.get('SELECT phone,email FROM parties WHERE name=?', t.party) || {} }; };
-  const more = moreRoutes({ store, units, photos, hub, mi, unit, sync, cloudBackup, text, nameText, plateText, need, numberIn, dayStart, get config() { return config; } });
+  const suggest = (plate) => store.waitingFor(plate) || store.get("SELECT vehicle,type,party,product,driver FROM tickets WHERE plate=? AND status<>'void' ORDER BY id DESC", plate) || store.get("SELECT vehicle,'receive' type,party,'' product,'' driver FROM lorries WHERE plate=?", plate) || null;
+  const ctx = { store, units, photos, hub, mi, unit, sync, cloudBackup, text, nameText, plateText, need, numberIn, dayStart, get config() { return config; }, AppError, waHost, capture, hold, saved, suggest: (plate) => suggest(plate),
+    saveConfig(part, user) { const next = { ...config, ...part }; store.tx(() => { store.setKv('config', next); store.audit(user.username, 'config', null, { changes: store.changes(config, next) }); }); config = store.config(); } };
+  const more = moreRoutes(ctx), counter = counterRoutes(ctx);
 
   const routes = {
-    ...more.routes,
-    'GET /api/me': { open: true, fn: ({ user }) => ({ user: user || null, setup: !store.get('SELECT 1 FROM users'), company: config.company, system: config.system, currency: config.currency, ...(user ? { do_limit: config.doLimit, mods: { mi: config.mi, sites: config.hubRole === 'head', queue: config.modQueue, orders: config.modOrders, invoices: config.modInvoices }, scales: store.scales().map((s) => ({ id: s.id, name: s.name, site: s.site, barrier: !!s.io.open, reads: !!config.plateUrl && s.cameras.some((c) => c.plate) })), mail: !!config.smtpHost && !!config.mailFrom } : {}) }) },
+    ...more.routes, ...counter.routes,
+    'GET /api/me': { open: true, fn: ({ user }) => ({ user: user || null, setup: !store.get('SELECT 1 FROM users'), company: config.company, system: config.system, currency: config.currency, ...(user ? { can: allows(user), wa: wa.ready(config), public_url: config.publicUrl, do_limit: config.doLimit, mods: { mi: config.mi, sites: config.hubRole === 'head', queue: config.modQueue, orders: config.modOrders, invoices: config.modInvoices }, scales: store.scales().map((s) => ({ id: s.id, name: s.name, site: s.site, barrier: !!s.io.open, reads: !!config.plateUrl && s.cameras.some((c) => c.plate) })), mail: !!config.smtpHost && !!config.mailFrom } : {}) }) },
     'POST /api/setup': { open: true, fn: ({ body, res }) => {
       if (store.get('SELECT 1 FROM users')) throw new AppError(403, 'done', 'Setup is already done');
       const f = { ...userFields(body), role: 'admin' };
@@ -205,11 +218,10 @@ function createApp({ dir, miHosts }) {
       res.setHeader('Set-Cookie', cookie(token, 43200));
       return { ok: true };
     } },
-    'POST /api/logout': { fn: ({ token, res }) => { store.logout(token); res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true }; } },
+    'POST /api/logout': { can: null, fn: ({ token, res }) => { store.logout(token); res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true }; } },
     'GET /api/open': { fn: () => store.all("SELECT t.*, (SELECT COUNT(*) FROM weighings w WHERE w.ticket_id=t.id AND w.void=0) times FROM tickets t WHERE status='open' ORDER BY in_at") },
     'GET /api/suggest': { fn: () => store.suggestions() },
-    'GET /api/plate': { fn: ({ q }) => store.waitingFor(plateText(q.get('plate'))) || store.get("SELECT vehicle,type,party,product,driver FROM tickets WHERE plate=? AND status<>'void' ORDER BY id DESC", plateText(q.get('plate')))
-      || store.get("SELECT vehicle,'receive' type,party,'' product,'' driver FROM lorries WHERE plate=?", plateText(q.get('plate'))) || null },
+    'GET /api/plate': { fn: ({ q }) => suggest(plateText(q.get('plate'))) },
     'POST /api/weigh-in': { fn: ({ body, user }) => {
       const f = { vehicle: body.vehicle || 'lori', type: body.type, plate: text(body.plate, 20).toUpperCase().replace(/\s+/g, '') };
       for (const k of ['party', 'product', 'driver', 'do_no']) f[k] = nameText(body[k]);
@@ -238,7 +250,7 @@ function createApp({ dir, miHosts }) {
       }
     } },
     'POST /api/finish': { fn: ({ body, user }) => store.finish(numberIn(body.id, 1, 1e12, 'Ticket', true), user, body.confirm === true) },
-    'POST /api/undo-weighing': { admin: true, fn: ({ body, user }) => {
+    'POST /api/undo-weighing': { can: 'fix', fn: ({ body, user }) => {
       const t = store.undoWeighing(numberIn(body.id, 1, 1e12, 'Ticket', true), user);
       release(t.id);
       return t;
@@ -247,7 +259,7 @@ function createApp({ dir, miHosts }) {
     // Operator boleh daftar pemandu dan rekod berat mingguan. Tukar nama atau nyahaktifkan: admin sahaja.
     'POST /api/driver': { fn: ({ body, user }) => {
       const f = { id: body.id ? numberIn(body.id, 1, 1e12, 'Pemandu', true) : null, confirm: body.confirm === true };
-      if (f.id && (body.name != null || body.active != null || body.licence !== undefined)) need(user.role === 'admin', 'Admins only');
+      if (f.id && (body.name != null || body.active != null || body.licence !== undefined)) need(can(user, 'lists'), "Your role can't do this");
       if (!f.id || body.name != null) { f.name = text(body.name).replace(/\s+/g, ' '); f.party = nameText(body.party); need(f.name.length >= 2, 'Enter the driver name'); }
       if (body.active != null) f.active = !!body.active;
       if (body.licence !== undefined) f.licence = dateOr(body.licence);
@@ -257,14 +269,14 @@ function createApp({ dir, miHosts }) {
     'GET /api/boxes': { fn: ({ q }) => store.boxes(q.get('view') === 'out' ? 'out' : 'yard', text(q.get('q')), 200, store.scaleIds(q.get('at'))) },
     'POST /api/box': { fn: ({ body, user }) => {
       const id = numberIn(body.id, 1, 1e12, 'Kontena', true);
-      if (body.empty != null || body.removed != null) need(user.role === 'admin', 'Admins only');
+      if (body.empty != null || body.removed != null) need(can(user, 'fix'), "Your role can't do this");
       if (body.empty != null) return store.updateBox(id, { empty: numberIn(body.empty, 100, 50000, 'Empty weight') }, user);
       if (body.removed != null) { const removed = text(body.removed, 200); need(removed.length >= 5, 'Enter a reason'); return store.updateBox(id, { removed }, user); }
       need(['empty', 'full'].includes(body.state), 'Choose empty or loaded');
       return store.updateBox(id, { state: body.state, product: nameText(body.product), party: nameText(body.party) }, user);
     } },
     'POST /api/deduct': { fn: ({ body, user }) => store.deduct({ ...(body.box ? { box: numberIn(body.box, 1, 1e12, 'Kontena', true) } : { ticket: numberIn(body.id, 1, 1e12, 'Ticket', true) }), ...(cutFields(body) || {}), reason: text(body.reason, 200) }, user) },
-    'POST /api/void': { admin: true, fn: ({ body, user }) => {
+    'POST /api/void': { can: 'fix', fn: ({ body, user }) => {
       const reason = text(body.reason, 200);
       need(reason.length >= 5, 'Enter why it is voided');
       const t = store.voidTicket(numberIn(body.id, 1, 1e12, 'Ticket', true), reason, user);
@@ -284,8 +296,8 @@ function createApp({ dir, miHosts }) {
       return store.editTicket(numberIn(body.id, 1, 1e12, 'Ticket', true), f, user);
     } },
     // light=1: tanpa sejarah berat, untuk borang timbang
-    'GET /api/lists': { fn: ({ q, user }) => ({ limit: config.tareLimit, max: store.rules.limits, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party').map((p) => (user.role === 'admin' ? p : { ...p, tin: undefined, id_type: undefined, id_no: undefined, sst: undefined, selfb: undefined })), product: store.names('product'), apart: store.apart(), expDays: config.expDays, due: store.due() }) },
-    'POST /api/lorry': { admin: true, fn: ({ body, user }) => {
+    'GET /api/lists': { fn: ({ q, user }) => ({ limit: config.tareLimit, max: store.rules.limits, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party').map(({ portal_key, portal_seen, ...p }) => (can(user, 'money') ? { ...p, portal_key, portal_seen } : can(user, 'lists') ? p : { ...p, acc_code: undefined, tin: undefined, id_type: undefined, id_no: undefined, sst: undefined, selfb: undefined })), product: store.names('product'), apart: store.apart(), expDays: config.expDays, due: store.due() }) },
+    'POST /api/lorry': { can: 'lists', fn: ({ body, user }) => {
       const id = body.id ? numberIn(body.id, 1, 1e12, 'Lorry', true) : null;
       if (id && body.remove) return store.saveLorry({ id, remove: true }, user);
       if (id && body.active != null) return store.saveLorry({ id, active: !!body.active }, user);
@@ -294,12 +306,12 @@ function createApp({ dir, miHosts }) {
       need(['lori', 'container', 'tank'].includes(f.vehicle), 'Choose the vehicle type');
       return store.saveLorry(f, user);
     } },
-    'POST /api/name': { admin: true, fn: ({ body, user }) => {
+    'POST /api/name': { can: 'lists', fn: ({ body, user }) => {
       need(['party', 'product'].includes(body.kind), 'The list is not valid');
       const f = { id: body.id ? numberIn(body.id, 1, 1e12, 'Name', true) : null, confirm: body.confirm === true };
       if (f.id && body.remove) f.remove = true; else if (f.id && body.active != null) f.active = !!body.active;
       else { f.name = nameText(body.name); need(f.name.length >= 2, 'Enter a name'); }
-      if (f.name && body.kind === 'party' && body.phone !== undefined) f.contact = { address: text(body.address, 240), phone: text(body.phone, 40), email: text(body.email, 120) };
+      if (f.name && body.kind === 'party' && body.phone !== undefined) f.contact = { address: text(body.address, 240), phone: text(body.phone, 40), email: text(body.email, 120), ...(body.acc_code !== undefined ? { acc_code: text(body.acc_code, 30) } : {}) };
       if (f.name && body.kind === 'product' && body.cut_pct !== undefined) { const c = cutFields(body); f.cut = { pct: c.cut_pct, why: c.cut_why }; }
       if (f.contact && body.tin !== undefined) {
         const up = (s, n) => text(s, n).toUpperCase().replace(/\s+/g, ''), x = Object.assign(f.contact, { tin: up(body.tin, 20), id_type: (ID_OK[body.id_type] && body.id_type) || 'BRN', id_no: up(body.id_no, 24), sst: up(body.sst, 35), city: text(body.city, 50), postcode: text(body.postcode, 10), state: /^(0[1-9]|1[0-6])$/.test(body.state) ? body.state : '', country: up(body.country, 3) || 'MYS', selfb: body.selfb ? 1 : 0 });
@@ -308,17 +320,17 @@ function createApp({ dir, miHosts }) {
       }
       return store.saveName(body.kind, f, user);
     } },
-    'POST /api/keep-both': { admin: true, fn: ({ body }) => {
+    'POST /api/keep-both': { can: 'lists', fn: ({ body }) => {
       need(['party', 'product'].includes(body.kind), 'The list is not valid');
       return store.keepBoth(body.kind, nameText(body.a), nameText(body.b));
     } },
-    'GET /api/audit': { admin: true, fn: ({ q }) => store.history({ q: text(q.get('q')), from: dayStart(q.get('from')), to: dayStart(q.get('to'), 1), group: ['weigh', 'fix', 'lists', 'office', 'admin'].includes(q.get('group')) ? q.get('group') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
-    'GET /api/config': { admin: true, fn: ({ q }) => {
+    'GET /api/audit': { can: 'system', fn: ({ q }) => store.history({ q: text(q.get('q')), from: dayStart(q.get('from')), to: dayStart(q.get('to'), 1), group: ['weigh', 'fix', 'lists', 'office', 'admin'].includes(q.get('group')) ? q.get('group') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
+    'GET /api/config': { can: 'system', fn: ({ q }) => {
       const s = store.scale(unit(q.get('scale')).id);
       return { config: { ...more.safe(config), ...s.config }, has: more.has(config), scale: more.scaleOut(s), scales: store.scales(true).map(more.scaleOut), lan: more.lan(), exposed, protocols: Object.entries(PROTOCOLS).map(([key, p]) => ({ key, label: p.label })) };
     } },
     // Satu borang boleh menghantar tetapan umum, signal, atau kedua-duanya.
-    'POST /api/config': { admin: true, fn: ({ body, user }) => {
+    'POST /api/config': { can: 'system', fn: ({ body, user }) => {
       if (detecting) throw new AppError(409, 'busy', 'Detection is already running. Please wait.');
       const { scale, ...given } = body, wide = Object.keys(given).some((k) => k in DEFAULTS && !more.SIGNAL.includes(k)), sig = Object.keys(given).some((k) => more.SIGNAL.includes(k));
       const u = unit(scale), signal = sig ? validateSignal({ ...u.config, ...given }) : null;
@@ -331,11 +343,11 @@ function createApp({ dir, miHosts }) {
       sync();
       return { ok: true };
     } },
-    'GET /api/ports': { admin: true, fn: async () => {
+    'GET /api/ports': { can: 'system', fn: async () => {
       const list = await require('serialport').SerialPort.list().catch((e) => { console.error('Port list:', e.message); return []; });
       return list.map((p) => ({ path: p.path, name: p.friendlyName || p.manufacturer || '' }));
     } },
-    'POST /api/autodetect': { admin: true, fn: async ({ body }) => {
+    'POST /api/autodetect': { can: 'system', fn: async ({ body }) => {
       const port = text(body.path, 200), { reader } = unit(body.scale), id = unit(body.scale).id;
       need(port, 'Choose a serial port');
       if (detecting) throw new AppError(409, 'busy', 'Detection is already running. Please wait.');
@@ -346,7 +358,7 @@ function createApp({ dir, miHosts }) {
         throw new AppError(409, 'port', `Can't open port ${port}. Make sure the cable is plugged in and no other program is using it. (${e.message})`);
       } finally { detecting = false; if (!closed && units.has(id)) reader.start(units.get(id).config); }
     } },
-    'GET /api/diagnose': { admin: true, fn: ({ q }) => { const { reader } = unit(q.get('scale')); return {
+    'GET /api/diagnose': { can: 'system', fn: ({ q }) => { const { reader } = unit(q.get('scale')); return {
       hex: reader.raw.subarray(-96).toString('hex').replace(/../g, '$& ').trim(),
       text: reader.raw.subarray(-240).toString('latin1').replace(/[^\x20-\x7e]/g, (c) => ({ '\r': '␍', '\n': '␊', '\x02': '␂', '\x03': '␃' }[c] || '·')),
       detected: detect(reader.raw),
@@ -356,14 +368,14 @@ function createApp({ dir, miHosts }) {
       u.reader.simulate(numberIn(body.weight, 0, u.config.capacity, 'Weight'));
       return { ok: true };
     } },
-    'GET /api/users': { admin: true, fn: () => store.all('SELECT id,username,name,role,active FROM users ORDER BY name') },
-    'POST /api/users': { admin: true, fn: ({ body, user }) => {
+    'GET /api/users': { can: 'system', fn: () => store.all('SELECT id,username,name,role,active FROM users ORDER BY name') },
+    'POST /api/users': { can: 'system', fn: ({ body, user }) => {
       const f = userFields(body);
-      need(['admin', 'operator'].includes(f.role), 'The role is not valid');
+      need(ROLES[f.role], 'The role is not valid');
       store.addUser(f); store.audit(user.username, 'user_add', null, { username: f.username, role: f.role });
       return { ok: true };
     } },
-    'POST /api/users/update': { admin: true, fn: ({ body, user }) => {
+    'POST /api/users/update': { can: 'system', fn: ({ body, user }) => {
       const id = numberIn(body.id, 1, 1e12, 'User', true);
       if (body.password != null) {
         need(String(body.password).length >= 8, 'Password needs at least 8 characters');
@@ -373,8 +385,9 @@ function createApp({ dir, miHosts }) {
         need(id !== user.id, "You can't deactivate your own account");
         store.run('UPDATE users SET active=? WHERE id=?', body.active ? 1 : 0, id);
       }
+      if (body.role != null) { need(ROLES[body.role], 'The role is not valid'); need(id !== user.id, "You can't change your own role"); store.run('UPDATE users SET role=? WHERE id=?', body.role, id); }
       store.run('DELETE FROM sessions WHERE user_id=? AND user_id<>?', id, user.id);
-      store.audit(user.username, 'user_update', null, { id, active: body.active, password: body.password != null });
+      store.audit(user.username, 'user_update', null, { id, name: store.get('SELECT name FROM users WHERE id=?', id)?.name, active: body.active, role: body.role, password: body.password != null });
       return { ok: true };
     } },
   };
@@ -405,8 +418,14 @@ function createApp({ dir, miHosts }) {
     sendCsv(q, res, 'payments.csv', [['Receipt no.', 'no'], ['Date', 'paid_at'], ['Purpose', 'type'], ['Company', 'party'], ['For invoice', 'inv'], ['Amount', 'amount'], ['Currency', 'currency'], ['Payment method', 'method'], ['Reference', 'ref'], ['Recorded by', 'by'], ['Status', 'state'], ['Cancel reason', 'void_reason']],
       store.all("SELECT p.*,p.at paid_at,i.no inv,i.type,i.party,i.currency,CASE WHEN p.void=1 THEN 'void' ELSE '' END state FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.at>=? AND p.at<? ORDER BY p.at,p.id", dayStart(q.get('from')), dayStart(q.get('to'), 1)));
   }
+  const MONEY = ['price', 'amount', 'tax', 'total'], WORDS = ['ticket_no', 'no', 'number', 'do_no', 'ref', 'plate'];
   function sendCsv(q, res, name, cols, rows) {
     const { L } = I18N.make(q.get('lang')), code = (k, v) => (CODES[k]?.[v] ? L(CODES[k][v]) : v);
+    if (q.get('format') === 'xlsx') {
+      const kind = (k) => (k.endsWith('_at') ? 'time' : MONEY.includes(k) ? 'money' : WORDS.includes(k) ? '' : 'num'), base = name.replace(/\.csv$/, '');
+      res.writeHead(200, { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${base}.xlsx"` });
+      return res.end(xlsx([{ name: base[0].toUpperCase() + base.slice(1), cols: cols.map(([label, k]) => ({ label: L(label), kind: kind(k) })), rows: rows.map((r) => cols.map(([, k]) => code(k, r[k]))) }]));
+    }
     const cell = (v, k) => {
       if (v == null) return '';
       v = code(k, v);
@@ -428,6 +447,7 @@ function createApp({ dir, miHosts }) {
     return b;
   }
 
+  const allow = (user, what) => { if (what && !can(user, what)) throw new AppError(403, 'admin', "Your role can't do this"); };
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -451,9 +471,9 @@ function createApp({ dir, miHosts }) {
         res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(out));
       }
       if (url.pathname === '/api/display') { // skrin luar: kunci dalam alamat, baca sahaja
-        const u = [...units.values()].find((x) => x.row.display_key === url.searchParams.get('key')); if (!u) throw new AppError(403, 'key', 'The key is not valid');
+        const u = [...units.values()].find((x) => outer(x).includes(url.searchParams.get('key'))); if (!u) throw new AppError(403, 'key', 'The key is not valid');
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        const c = { res, key: u.row.display_key, unit: u.id }; clients.add(c); res.on('close', () => clients.delete(c));
+        const c = { res, key: url.searchParams.get('key'), unit: u.id }; clients.add(c); res.on('close', () => clients.delete(c));
         return res.write(`data: ${JSON.stringify(shown(u, u.snapshot()))}\n\n`);
       }
       const token = /(?:^|;\s*)wb=([0-9a-f]{64})/.exec(req.headers.cookie || '')?.[1];
@@ -471,13 +491,13 @@ function createApp({ dir, miHosts }) {
       if (key === 'GET /api/export') return csv(url.searchParams, res);
       if (key === 'GET /api/export-boxes') return boxesCsv(url.searchParams, res);
       if (key === 'GET /api/export-sites') { if (config.hubRole !== 'head') throw new AppError(404, 'not_found', 'Not found'); return sitesCsv(url.searchParams, res); }
-      if (key === 'GET /api/export-invoices') { if (user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only'); return invoicesCsv(url.searchParams, res); }
-      if (key === 'GET /api/export-payments') { if (user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only'); return paymentsCsv(url.searchParams, res); }
+      if (key === 'GET /api/export-invoices' || key === 'GET /api/export-payments') { allow(user, 'money'); return (key.endsWith('invoices') ? invoicesCsv : paymentsCsv)(url.searchParams, res); }
       if (!route) throw new AppError(404, 'not_found', 'Not found');
-      if (route.admin && user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only');
+      // Tanpa kebenaran khusus: membaca dibenarkan untuk semua, mengubah hanya untuk yang boleh menimbang
+      if (!route.open) allow(user, route.can === undefined && req.method === 'POST' ? 'weigh' : route.can);
       const body = req.method === 'POST' ? await readBody(req, route.anyBody) : null;
       const out = await route.fn({ req, res, body, buffer: body, user, token, q: url.searchParams });
-      if (out?.raw) { res.writeHead(200, { 'Content-Type': out.type, ...(out.cache ? { 'Cache-Control': 'private, max-age=86400' } : {}), ...(out.name ? { 'Content-Disposition': `inline; filename="${out.name.replace(/[^\w.-]/g, '_')}"` } : {}) }); return res.end(out.raw); }
+      if (out?.raw) { res.writeHead(200, { 'Content-Type': out.type, ...(out.cache ? { 'Cache-Control': 'private, max-age=86400' } : {}), ...(out.name ? { 'Content-Disposition': `${out.save ? 'attachment' : 'inline'}; filename="${out.name.replace(/[^\w.-]/g, '_')}"` } : {}) }); return res.end(out.raw); }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(out));
     } catch (e) {

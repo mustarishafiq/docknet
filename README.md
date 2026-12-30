@@ -17,6 +17,11 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 - Cameras that keep a picture of every weighing and fill in the plate
 - Traffic lights and a barrier, through a network relay
 - Prices, invoices and supplier statements, as PDF, by email or WhatsApp
+- Customer statements that show how long each amount has been owed
+- Export of invoices to SQL Account, AutoCount, Xero and QuickBooks
+- A private page for each customer with its own loads, orders, invoices and statement
+- A touch screen where drivers weigh themselves
+- Slips, invoices and statements sent by themselves on WhatsApp, from your own business number
 - Part payments with a method and a numbered receipt, and the balance on each invoice
 - E-invoices sent straight to LHDN MyInvois: sales, credit, debit and refund notes, self-billed purchases and one combined invoice a month, with the QR code on the PDF
 - Several weighbridges and branches in one system, and a head office page for sites that are far apart
@@ -25,7 +30,9 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 - Reminders before road tax, PUSPAKOM, driving licences and calibration certificates expire
 - Company and product lists that find spelling duplicates and merge them
 - Ticket corrections that never touch the weights, and a record of who did what
-- Tickets, printed slips, CSV and a daily summary, in English and Malay
+- Reports by product, company, lorry, driver, day, month or hour, as PDF or Excel
+- Five user roles: admin, supervisor, operator, accounts and viewer
+- English and Malay, on screen and on every document
 - Works without internet, on the PC next to the weighbridge
 
 | Containers | Yard |
@@ -35,12 +42,16 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 | ![Lorries waiting in line and the time slots for today](docs/images/queue.webp) | ![Orders with how much was delivered and the balance](docs/images/orders.webp) |
 | **Invoices** | **Outdoor screen** |
 | ![An invoice made from the weighing tickets](docs/images/invoices.webp) | ![Screen for drivers with the plate, weight and next lorries](docs/images/display.webp) |
-| **Drivers** | **Summary** |
+| **Customer statement** | **Reports** |
+| ![A customer's balance, how long it has been due, and each invoice and payment](docs/images/statement.webp) | ![Loads and tonnes for each product](docs/images/reports.webp) |
+| **Driver kiosk** | **Customer portal** |
+| ![A driver weighs in by touch screen](docs/images/kiosk.webp) | ![A customer sees its own loads and what it owes](docs/images/portal.webp) |
+| **Drivers** | **Overview** |
 | ![Drivers with their latest weight and who is due](docs/images/drivers.webp) | ![Tonnes received and dispatched each day](docs/images/summary.webp) |
 | **Sites** | **MyInvois** |
 | ![Head office page with the live weight and tonnes of every site](docs/images/sites.webp) | ![A sales invoice accepted by LHDN](docs/images/myinvois.webp) |
 | **Credit, debit or refund** | **Combined invoice for the month** |
-| ![A refund for one load of a paid invoice](docs/images/credit.webp) | ![Sales of the month that go to LHDN as one e-invoice](docs/images/combined.webp) |
+| ![A credit note for one load of an invoice](docs/images/credit.webp) | ![Sales of the month that go to LHDN as one e-invoice](docs/images/combined.webp) |
 | **Weigh once** | **Deduction** |
 | ![A regular lorry finished in one weighing with its recorded empty weight](docs/images/once.webp) | ![A ticket with weight taken off for moisture and packaging](docs/images/deduction.webp) |
 | **Part payments** | **Expiry dates** |
@@ -106,7 +117,7 @@ Before real use, compare the system with the indicator display at several weight
 
 ## Drivers
 
-- Register drivers and weigh them every week on the **Drivers** page. A driver last weighed seven days ago is marked **Due**. Operators can record weights; only an admin can rename or deactivate.
+- Register drivers and weigh them every week on the **Drivers** page. A driver last weighed seven days ago is marked **Due**. Operators can record weights. Renaming or deactivating a driver needs a role that can edit lists.
 - Select the driver at each weighing. Their weight is deducted from the lorry weight. Tick **Driver got out for this weighing** if no driver is on board.
 - A ticket keeps the driver's weight at that time. Weekly updates don't change old tickets or lorries still on site.
 - The same driver in and out doesn't change the goods weight. If the driver changes or gets out, the difference is accounted for.
@@ -119,7 +130,7 @@ Before real use, compare the system with the indicator display at several weight
 - If the empty weight is more than 300 kg off, the system asks before saving. Change the limit in **Settings > General**.
 - Names follow the spelling in the list, so capital letters and extra spaces no longer create a second company. A name that looks like an existing one is pointed out while typing.
 - **Possible duplicates** shows names that look the same. Merging changes every old ticket and report to one name and can't be undone.
-- Operators can view the lists. Only an admin can change them.
+- Operators can view the lists. Admins, supervisors and accounts can change them.
 
 ## Several weighbridges
 
@@ -142,7 +153,7 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 
 ## Deductions, weighing once and expiry dates
 
-- **Deduction:** enter a percentage, kg or both when weighing out. Give a product its usual deduction in **Lists > Products** and it is filled in by itself. For a container, set it in **Yard**. The slip shows the weight before and after. Once a ticket is completed, only an admin can change it, with a reason.
+- **Deduction:** enter a percentage, kg or both when weighing out. Give a product its usual deduction in **Lists > Products** and it is filled in by itself. For a container, set it in **Yard**. The slip shows the weight before and after. Once a ticket is completed, only an admin or supervisor can change it, with a reason.
 - **Weigh once:** when a regular lorry comes in loaded, switch on **Weigh once only** to use its recorded empty weight. It then does not need to come back empty. The slip shows that the empty weight was recorded earlier, and when. Set how many days a recorded weight can be used in **Settings > General**. 0 turns this off.
 - **Expiry dates:** enter them on each lorry, driver and weighbridge. **Lists > Expiry dates** shows what is due, the operator sees a reminder when the lorry is weighed, and the daily report lists them.
 
@@ -150,7 +161,7 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 
 - **Queue:** book a lorry into a time slot, or press **Lorry arrived** to give it a number. **Call** shows the number on the outdoor screen. Weighing in takes the lorry out of the queue.
 - **Orders:** choose the order when weighing in. The page shows what was delivered and what is left. Enter the weight on the DO to see the difference.
-- **Load limits:** set one for each vehicle type in **Settings > General**, or for a single lorry in **Lists**. The limit is for the lorry and load together. You can require an admin to release an overloaded lorry.
+- **Load limits:** set one for each vehicle type in **Settings > General**, or for a single lorry in **Lists**. The limit is for the lorry and load together. You can require an admin or supervisor to release an overloaded lorry.
 - Each module can be turned off in **Settings > General**.
 
 ## Cameras, lights and barrier
@@ -161,6 +172,16 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 - **DockNet only sends the open command. The barrier must have its own safety sensor (loop or photocell) and controller so it never closes on a lorry or a person.**
 - **Outdoor screen:** open its link on a TV or tablet. It shows the weight, what the driver should do and who is next.
 
+## Driver kiosk
+
+1. Open **Settings > Weighbridges**, choose **Driver screens**, then under **Driver kiosk** choose where the driver stands: in the lorry, or outside.
+2. Open the kiosk link on a touch screen beside the weighbridge.
+
+- The driver types the plate, chooses delivery or collection, the company and the product, then presses **Weigh in now**. On the way out only the plate is needed.
+- The weight comes from the indicator, as it does for an operator. The driver can't enter one.
+- Trailers, overloaded lorries and anything that needs a decision are sent to the operator, and nothing is recorded.
+- Anyone with the link can use the kiosk. Press **Make a new link** if it gets out.
+
 ## Prices, invoices and sending
 
 - Set a price per tonne for each product, for one company, or on the order. **Invoices > To invoice** gathers the tickets that are not on an invoice yet.
@@ -168,6 +189,32 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 - **Payments:** press **Record payment** on an invoice for the full amount or part of it. Each one gets its own receipt to send. A payment entered by mistake can be cancelled with a reason, and its number is not used again.
 - Purchases become a supplier statement for payment.
 - Email needs your own mail server (SMTP) in **Settings > Sending**. DockNet can email the slip when a lorry leaves and a report every day. WhatsApp opens with the details written out, ready to send.
+
+### Statements and balances
+
+**Invoices > Balances** lists who owes you and whom you owe, grouped by how many days the amount is past due. Open a company for its statement, then send it, print it or save it as Excel.
+
+### Accounting systems
+
+Press **Export** on the **Invoices** page, choose the system and the period, and enter the account codes once. SQL Account and AutoCount get an Excel file, Xero and QuickBooks a CSV, and there is a plain Excel file for anything else. Each load is one line, and the lines add up to the invoice to the sen.
+
+- The column names follow each system's import file, but have not been checked against every version. The first time, compare them on the import screen and try one invoice.
+- QuickBooks Online does not take credit notes from a file. DockNet says how many to enter by hand.
+
+### WhatsApp by itself
+
+DockNet can send the slip when a lorry leaves, each invoice when it is issued, and a statement on the 1st of the month. This uses the WhatsApp Cloud API from Meta, which charges for messages.
+
+1. In Meta for Developers, add WhatsApp to a business app. Copy the **phone number ID** and a permanent **access token**.
+2. Enter both in **Settings > Sending** and press **Test**.
+3. Press **Message templates** and add the four texts in WhatsApp Manager. Meta must approve them before they can be sent.
+4. Switch on what to send. It goes to the phone number saved for the company in **Lists**.
+
+### Customer portal
+
+Open a company in **Lists** and press **Create the link**. With that link the company sees its own loads, slips, orders, invoices and statement, and nothing about anyone else. There is no password, so send it only to that company. It can be replaced or turned off at any time.
+
+Customers outside your network need an address that reaches this PC. Put DockNet behind an HTTPS reverse proxy or tunnel, then enter that address in **Settings > Connections**.
 
 ## MyInvois (LHDN e-Invoice)
 
@@ -190,10 +237,22 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 - DockNet uses e-invoice version 1.0, which needs no digital certificate. LHDN plans to retire that version at a date it has not announced.
 - Check the tax type, MSIC and classification code with your accountant.
 
+## Users and roles
+
+Add users in **Settings > Users**.
+
+| Role | Can do |
+|---|---|
+| Admin | Everything, including settings and users |
+| Supervisor | Weighing, manual weights, corrections, lists and orders |
+| Operator | Weighing, queue and yard |
+| Accounts | Prices, invoices, payments, exports, lists and orders. No weighing |
+| Viewer | Sees records and reports, changes nothing |
+
 ## Corrections and activity
 
 - **Correct details** on a ticket changes the plate, purpose, company, product, DO number and notes. Weights, times and driver can't be changed: void the ticket and weigh again.
-- An operator can correct a ticket while the lorry is on site. A completed ticket needs an admin and a reason.
+- An operator can correct a ticket while the lorry is on site. A completed ticket needs an admin or supervisor, and a reason.
 - The ticket is marked **Corrected** and keeps the old values. The slip shows who corrected it and when.
 - **Settings > Activity** (admin) lists every weighing, correction, void, list change, settings change and login, with filters by date, type and person.
 
@@ -202,7 +261,7 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 - Broken or incomplete frames are rejected. The checksum is checked for formats that have one.
 - A median of three readings removes a single jump caused by interference.
 - The weight must stay within the tolerance for the whole stable time.
-- The server takes the weight itself. The browser cannot send a weight, except a manual entry by an admin, which is marked on the ticket.
+- The server takes the weight itself. The browser cannot send a weight, except a manual entry by an admin or supervisor, which is marked on the ticket.
 - After saving, the vehicle must leave before the next weight can be recorded.
 
 ## Data

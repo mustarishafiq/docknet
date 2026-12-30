@@ -1,5 +1,6 @@
 'use strict';
 // Senarai lori, syarikat dan produk, pembetulan tiket dan sejarah tindakan. Kaedah ini digabungkan ke dalam Store.
+const { can } = require('./roles');
 const NAMES = {
   party: { table: 'parties', uses: [['tickets', 'party'], ['boxes', 'party'], ['drivers', 'party'], ['lorries', 'party'], ['orders', 'party'], ['bookings', 'party'], ['prices', 'party']] },
   product: { table: 'products', uses: [['tickets', 'product'], ['boxes', 'product'], ['orders', 'product'], ['bookings', 'product'], ['prices', 'product']] },
@@ -9,7 +10,7 @@ const GROUPS = {
   weigh: ['weigh_in', 'weigh_out', 'weigh_once', 'weigh_container', 'finish'],
   fix: ['ticket_edit', 'deduct', 'void', 'undo_weighing'],
   lists: ['lorry', 'party', 'product', 'driver', 'box', 'order', 'booking'],
-  office: ['price', 'invoice', 'payment', 'send'],
+  office: ['price', 'invoice', 'payment', 'send', 'portal', 'export'],
   admin: ['config', 'scale', 'barrier', 'api_key', 'site', 'photos', 'user_add', 'user_update', 'login'],
 };
 const median = (list) => { const v = [...list].sort((a, b) => a - b), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
@@ -26,7 +27,7 @@ module.exports = (AppError) => ({
       CREATE INDEX IF NOT EXISTS tickets_plate ON tickets(plate);
       CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
       CREATE INDEX IF NOT EXISTS audit_ticket ON audit(ticket_id);`);
-    this.initOps(); this.initOffice(); this.initNotes(); this.initExtras(); this.initSites();
+    this.initOps(); this.initOffice(); this.initNotes(); this.initExtras(); this.initSites(); this.initAccounts();
     if (this.kv('lists')) return;
     this.tx(() => { // kali pertama: isi daripada tiket lama. Tiket itu sendiri tidak diubah.
       this.run(`INSERT OR IGNORE INTO lorries (plate,vehicle,party,auto) SELECT plate,vehicle,party,1 FROM tickets WHERE id IN (SELECT MAX(id) FROM tickets WHERE status<>'void' GROUP BY plate)`);
@@ -172,7 +173,7 @@ module.exports = (AppError) => ({
       const t = this.ticket(id), c = t.vehicle === 'container';
       if (t.status === 'void') throw new AppError(409, 'void', 'The ticket is already voided');
       if (t.status === 'closed') {
-        if (user.role !== 'admin') throw new AppError(403, 'admin', 'Only an admin can correct a completed ticket');
+        if (!can(user, 'fix')) throw new AppError(403, 'admin', 'Only an admin or supervisor can correct a completed ticket');
         if (f.reason.length < 5) throw new AppError(400, 'invalid', 'Enter why the ticket is corrected');
       }
       this.assertUnbilled(id, c ? this.ticketBoxes(id) : []);

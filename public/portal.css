@@ -1,0 +1,7 @@
+body{padding-bottom:0!important}main{max-width:980px;padding-top:6px}
+.ph{max-width:980px;margin:auto;padding:16px 24px 6px;display:flex;justify-content:space-between;align-items:center;gap:14px}.ph b{font-size:1.05rem;overflow-wrap:anywhere}
+.hi h1{overflow-wrap:anywhere}.tiles.t{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}.tile small{display:block}.tile.warn{background:#ffe9a8}.tile.good{background:#cdf2da}
+.now{display:flex;gap:10px;flex-wrap:wrap}.now span{background:#ffe9a8;border-radius:12px;padding:8px 13px}.now b{letter-spacing:.03em;margin-right:6px}
+.day{margin:12px 0 2px!important;font-size:.92rem;color:var(--soft);font-weight:600}.trucks>.day:first-child{margin-top:0!important}a.row{text-decoration:none;color:inherit}a.row .r svg,.row .go{width:20px;height:20px;fill:none;stroke:var(--soft);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.end{color:var(--soft);font-size:.9rem;text-align:center;padding:8px}.end a{color:var(--pri-d)}
+@media(max-width:640px){.ph{padding:12px 14px 2px}.tiles.t{grid-template-columns:repeat(2,minmax(0,1fr))}.tiles.t>:last-child:nth-child(odd){grid-column:1/-1}}

@@ -1,6 +1,7 @@
 'use strict';
 // Potongan berat, timbang sekali, bayaran dan tarikh tamat. Kaedah ini digabungkan ke dalam Store.
 const { CREDITED } = require('./notes');
+const { can } = require('./roles');
 const sen = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const r3 = (n) => Math.round(n * 1000) / 1000;
 const kg = (n) => (Math.round(n * 10) / 10).toLocaleString('en-US');
@@ -43,7 +44,7 @@ module.exports = (AppError) => ({
       if (box && !b) throw new AppError(404, 'not_found', 'Container or chassis not found');
       if (t && (t.status !== 'closed' || t.vehicle === 'container')) throw new AppError(409, 'not_closed', 'Deductions are set on a completed ticket');
       if (t || b.status === 'out') {
-        if (user.role !== 'admin') throw new AppError(403, 'admin', 'Only an admin can correct a completed ticket');
+        if (!can(user, 'fix')) throw new AppError(403, 'admin', 'Only an admin or supervisor can correct a completed ticket');
         if (reason.length < 5) throw new AppError(400, 'invalid', 'Enter why the ticket is corrected');
       }
       this.assertUnbilled(t ? t.id : 0, b ? [b] : []);

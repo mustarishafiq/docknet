@@ -9,7 +9,7 @@ const onSite = () => onPick('ss', (v) => { ssite = v; go('sites'); });
 async function sitesPage() {
   const first = await api(`sites?days=${sdays}&site=${ssite}`); if (page !== 'sites') return;
   siteList = first.sites; if (ssite && !siteList.some((s) => String(s.id) === String(ssite))) { ssite = ''; return sitesPage(); }
-  const admin = me.role === 'admin';
+  const admin = can.system;
   $('main').innerHTML = `<div class="head"><h1>${L('Sites')}</h1>${admin ? `<button class="btn pri" id="sadd">${svg('plus')}${L('Add site')}</button>` : ''}</div>${tabs('st', [['over', L('Overview')], ['rec', L('Records')], ['yard', 'Yard'], ...(admin && mods.invoices ? [['inv', L('Invoices')]] : [])], stab)}<div id="pane" class="body"></div>`;
   $$('[data-st]').forEach((b) => { b.onclick = () => { stab = b.dataset.st; go('sites'); }; });
   if (admin) $('#sadd').onclick = addSite;
@@ -28,12 +28,12 @@ const dayBar = (k, v, c) => `<span class="db ${c}"><small>${k}</small><b class="
 const siteCard = (s) => {
   const wait = !s.seen_at, info = wait ? L('Enter its key on the DockNet there') : online(s) ? `${L('{0} on site, {1} in the yard', s.inside, s.yard)}${s.sim && s.tickets ? `, ${L('Simulated').toLowerCase()}` : ''}` : L('Last seen {0}', when(s.seen_at));
   return `<button type="button" class="srow ${wait ? 'wait' : ''}" data-s="${s.id}"><span class="sid"><i class="dot ${wait ? 'g-wait' : online(s) ? 'g-ok' : 'g-err'}">${svg(s.self ? 'head' : 'sites')}</i><span class="mid"><b class="cut">${esc(s.name)}</b><span class="tags">${SEEN(s)}</span><small>${info}</small></span></span>
-  ${wait ? `<span class="sgo"><span class="btn">${svg('link')}${me.role === 'admin' ? L('Finish connecting') : L('Details')}</span></span>` : `<span class="sl">${s.scales.map((x) => liveTile(s, x)).join('')}</span><span class="sd">${dayBar(L('Received today'), s.today.receive, 'in')}${dayBar(L('Dispatched today'), s.today.dispatch, 'out')}<small>${N(s.loads, '1 load today', '{0} loads today')}</small></span>`}</button>`;
+  ${wait ? `<span class="sgo"><span class="btn">${svg('link')}${can.system ? L('Finish connecting') : L('Details')}</span></span>` : `<span class="sl">${s.scales.map((x) => liveTile(s, x)).join('')}</span><span class="sd">${dayBar(L('Received today'), s.today.receive, 'in')}${dayBar(L('Dispatched today'), s.today.dispatch, 'out')}<small>${N(s.loads, '1 load today', '{0} loads today')}</small></span>`}</button>`;
 };
 async function siteOver(d) {
   const sum = (k) => d.days.reduce((a, x) => a + x[k], 0), up = d.sites.filter(online).length;
   if (!d.sites.length) {
-    $('#pane').innerHTML = `<section class="card body emptys"><i class="dot">${svg('sites')}</i><h2>${L('No sites connected yet')}</h2><p class="soft">${me.role === 'admin' ? L('Press Add site to get a key, then enter it on the DockNet at that site in Settings, Head office.') : L('Ask an admin to connect the first site.')}</p></section>`; return;
+    $('#pane').innerHTML = `<section class="card body emptys"><i class="dot">${svg('sites')}</i><h2>${L('No sites connected yet')}</h2><p class="soft">${can.system ? L('Press Add site to get a key, then enter it on the DockNet at that site in Settings, Head office.') : L('Ask an admin to connect the first site.')}</p></section>`; return;
   }
   $('#pane').innerHTML = `<div class="fbar">${sitePick()}${pick('sd', [7, 14, 30, 90].map((n) => [n, L('Last {0} days', n)]), sdays, L('Period'))}</div>
     <div class="tiles"><div class="tile t1"><span>${L('Received')}</span><b class="num">${tan(sum('receive'))} t</b><span class="soft small">${L('from suppliers')}</span></div><div class="tile t2"><span>${L('Dispatched')}</span><b class="num">${tan(sum('dispatch'))} t</b><span class="soft small">${L('to customers')}</span></div>
@@ -63,7 +63,7 @@ function addSite() {
 }
 const HOW = () => `<ol class="how"><li>${L('On the DockNet at that site, open Settings, Head office.')}</li><li>${L('Choose This is a site.')}</li><li>${L('Enter the address and key, then save.')}</li></ol>`;
 function siteModal(s) {
-  const admin = me.role === 'admin', wait = !s.seen_at, item = (id, i, t, v = '', c = '') => `<button type="button" id="${id}" class="${c}">${svg(i)}<span>${t}</span><small>${v}</small>${svg('right')}</button>`;
+  const admin = can.system, wait = !s.seen_at, item = (id, i, t, v = '', c = '') => `<button type="button" id="${id}" class="${c}">${svg(i)}<span>${t}</span><small>${v}</small>${svg('right')}</button>`;
   const m = modal(s.name, `<div class="head"><span class="tags">${SEEN(s)}</span><span class="small soft">${s.seen_at && !online(s) ? L('Last seen {0}', when(s.seen_at)) : ''}</span></div>
     ${wait ? (admin ? `${HOW()}<p class="soft small">${L('The key was shown once, when this site was added. Lost it? Create a new one.')}</p><button type="button" class="btn pri save" id="skey">${svg('key')}${L('Create new key')}</button>` : `<p>${L('Waiting for an admin to connect this site.')}</p>`)
     : `<div class="sl">${s.scales.map((x) => liveTile(s, x)).join('')}</div><div class="calc"><div><span class="soft small">${L('Received today')}</span><b class="num">${tan(s.today.receive)} t</b></div><div><span class="soft small">${L('Dispatched today')}</span><b class="num">${tan(s.today.dispatch)} t</b></div><div><span class="soft small">${L('Loads')}</span><b class="num">${s.loads}</b></div></div>${s.waiting ? `<p class="note wait">${L('{0} records still to arrive', kg(s.waiting))}</p>` : ''}
@@ -102,13 +102,9 @@ async function siteRecords() {
   $('#more').onclick = guard(() => load(true)); await load();
 }
 async function siteTicket(site, id) {
-  const t = await api(`site-ticket?site=${site}&id=${id}`), c = t.vehicle === 'container', d = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
-  const src = (s) => (s === 'manual' || s === 'sim' ? ` <span class="tag wait">${SOURCE[s]}</span>` : s === 'tare' ? ` <span class="tag info">${SOURCE[s]}</span>` : ''), one = (l, w, a, by, s, nm) => d(l, a && `<b class="num">${kg(w)} kg</b>${src(s)}<br><span class="soft small">${when(a)}, ${esc(by)}${nm ? `<br>${esc(nm)}` : ''}</span>`);
-  modal(t.ticket_no, `<div class="head"><span class="plate" style="font-size:1.35rem">${esc(t.plate)}</span><span class="tags"><span class="tag info">${esc(t.site)}</span>${tag(t.status)}</span></div>
-    ${c ? '' : `${calcBox(t)}`}
-    ${t.boxes.length ? `<div class="units">${t.boxes.map((b) => `<div class="unit"><div class="head"><b>${esc(KIND[b.kind])} ${esc(b.number)}</b><span class="tag ${b.state === 'full' ? 'kont' : ''}">${STATE[b.state]}</span></div><span class="w3"><span><small>${L('Empty')}</small>${kg(b.empty_w)}</span><span><small>${L('Loaded')}</small>${kg(b.full_w)}</span><span><small>${L('Goods (kg)')}</small><b>${kg(b.net)}</b></span></span>${b.cut ? `<small>${L('{0} kg deducted', kg(b.cut))}</small>` : ''}</div>`).join('')}</div>` : ''}
-    <dl>${d(L('Vehicle'), VEHICLE[t.vehicle])}${c ? '' : d(L('Purpose'), TYPE[t.type])}${d(L('Company'), esc(t.party))}${d(L('Product'), esc(t.product))}${d(L('Driver'), esc(t.driver))}${d(L('Deduction'), t.cut && esc([`${kg(t.cut)} kg`, t.cut_why].filter(Boolean).join(', ')))}${d(L('DO number'), esc(t.do_no))}${d(L('Order'), esc(t.order_no))}${d(L('Weight on the DO (kg)'), t.do_weight && kg(t.do_weight))}${d(L('Notes'), esc(t.remarks))}${one(L('In'), t.in_weight, t.in_at, t.in_by, t.in_source, t.in_name)}${one(L('Out'), t.out_weight, t.out_at, t.out_by, t.out_source, t.out_name)}${d(L('Void reason'), esc(t.void_reason))}</dl>
-    <p class="soft small">${L('To correct or void this ticket, use the DockNet at {0}.', esc(t.site))}</p>`);
+  const r = await api(`site-ticket?site=${site}&id=${id}`), t = { ...r, weighings: r.weighings || [], in_scale_name: r.in_name, out_scale_name: r.out_name }, f = factOf;
+  modal(t.ticket_no, `${weightBox(t)}<div class="facts2">${f(L('Company'), esc(t.party))}${f(L('Product'), esc(t.product))}${t.vehicle === 'container' ? '' : f(L('Purpose'), TYPE[t.type])}${f(L('Driver'), esc(t.driver))}${f(L('DO number'), esc(t.do_no))}${f(L('Order'), esc(t.order_no))}${f(L('Weight on the DO (kg)'), t.do_weight && kg(t.do_weight))}${f(L('Deduction'), t.cut && esc([`${kg(t.cut)} kg`, t.cut_why].filter(Boolean).join(', ')))}${f(L('Notes'), esc(t.remarks), 1)}${f(L('Void reason'), esc(t.void_reason), 1)}</div>${timeline(t)}
+    <p class="soft small">${L('To correct or void this ticket, use the DockNet at {0}.', esc(t.site))}</p>`, `<span class="mt"><h2 class="plate">${esc(t.plate)}</h2><small>${esc(t.ticket_no)}, ${esc(t.site)}</small></span>${tag(t.status)}`);
 }
 
 // ---------- yard dan invois ----------

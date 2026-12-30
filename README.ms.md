@@ -17,6 +17,11 @@ Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian me
 - Kamera yang menyimpan gambar setiap timbangan dan mengisi plat
 - Lampu isyarat dan palang, melalui relay rangkaian
 - Harga, invois dan penyata pembekal, sebagai PDF, melalui emel atau WhatsApp
+- Penyata pelanggan yang menunjukkan berapa lama setiap jumlah tertunggak
+- Eksport invois ke SQL Account, AutoCount, Xero dan QuickBooks
+- Halaman peribadi untuk setiap pelanggan, dengan muatan, pesanan, invois dan penyatanya sendiri
+- Skrin sentuh untuk pemandu menimbang sendiri
+- Slip, invois dan penyata dihantar sendiri melalui WhatsApp, daripada nombor perniagaan anda
 - Bayaran separa dengan cara bayaran dan resit bernombor, serta baki pada setiap invois
 - E-invois dihantar terus ke MyInvois LHDN: jualan, nota kredit, debit dan bayaran balik, belian self-billed dan satu invois gabungan setiap bulan, dengan kod QR pada PDF
 - Beberapa weighbridge dan cawangan dalam satu sistem, dan halaman ibu pejabat untuk tapak yang berjauhan
@@ -25,7 +30,9 @@ Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian me
 - Peringatan sebelum cukai jalan, PUSPAKOM, lesen memandu dan sijil penentukuran tamat
 - Senarai syarikat dan produk yang mencari ejaan berganda dan menggabungkannya
 - Pembetulan tiket tanpa menyentuh berat, dan rekod siapa buat apa
-- Tiket, slip cetak, CSV dan ringkasan harian, dalam English dan Melayu
+- Laporan ikut produk, syarikat, lori, pemandu, hari, bulan atau jam, dalam PDF atau Excel
+- Lima peranan pengguna: admin, penyelia, operator, akaun dan pemerhati
+- English dan Melayu, pada skrin dan setiap dokumen
 - Berfungsi tanpa internet, pada PC di sebelah weighbridge
 
 Nama dan angka dalam gambar ialah data contoh. Lebih banyak gambar ada dalam [README English](README.md).
@@ -77,7 +84,7 @@ Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan
 
 ## Pemandu
 
-- Daftar pemandu dan timbang mereka setiap minggu di halaman **Pemandu**. Pemandu yang beratnya sudah tujuh hari ditanda **Perlu timbang**. Operator boleh rekod berat; tukar nama dan nyahaktifkan untuk admin sahaja.
+- Daftar pemandu dan timbang mereka setiap minggu di halaman **Pemandu**. Pemandu yang beratnya sudah tujuh hari ditanda **Perlu timbang**. Operator boleh rekod berat; tukar nama dan nyahaktifkan perlu peranan yang boleh mengubah senarai.
 - Pilih pemandu pada setiap timbangan. Beratnya ditolak daripada berat lori. Tanda **Pemandu turun semasa ditimbang** jika tiada pemandu di atas lori.
 - Tiket menyimpan berat pemandu pada masa itu. Kemas kini mingguan tidak mengubah tiket lama atau lori yang masih di dalam.
 - Pemandu yang sama masuk dan keluar tidak mengubah berat barang. Jika pemandu bertukar atau turun, bezanya dikira.
@@ -90,7 +97,7 @@ Sebelum digunakan untuk urusan sebenar, bandingkan paparan sistem dengan paparan
 - Jika berat kosong lari lebih 300 kg, sistem bertanya sebelum menyimpan. Had ini boleh ditukar di **Tetapan > Umum**.
 - Nama mengikut ejaan dalam senarai, jadi huruf besar atau jarak lebih tidak lagi mencipta syarikat kedua. Nama yang hampir sama ditunjuk semasa menaip.
 - **Mungkin nama yang sama** menunjukkan nama yang serupa. Gabungan menukar semua tiket lama dan laporan kepada satu nama dan tidak boleh dibatalkan.
-- Operator boleh lihat senarai. Hanya admin boleh mengubahnya.
+- Operator boleh lihat senarai. Admin, penyelia dan akaun boleh mengubahnya.
 
 ## Beberapa weighbridge
 
@@ -113,7 +120,7 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 
 ## Potongan, timbang sekali dan tarikh tamat
 
-- **Potongan:** isi peratus, kg atau kedua-duanya semasa weigh out. Tetapkan potongan biasa bagi sesuatu produk di **Senarai > Produk** dan ia diisi sendiri. Bagi kontena, tetapkan di **Yard**. Slip menunjukkan berat sebelum dan selepas potongan. Selepas tiket selesai, hanya admin boleh mengubahnya, dengan sebab.
+- **Potongan:** isi peratus, kg atau kedua-duanya semasa weigh out. Tetapkan potongan biasa bagi sesuatu produk di **Senarai > Produk** dan ia diisi sendiri. Bagi kontena, tetapkan di **Yard**. Slip menunjukkan berat sebelum dan selepas potongan. Selepas tiket selesai, hanya admin atau penyelia boleh mengubahnya, dengan sebab.
 - **Timbang sekali:** apabila lori tetap masuk dengan muatan, hidupkan **Timbang sekali sahaja** untuk guna berat kosongnya yang sudah direkod. Lori tidak perlu ditimbang kosong. Slip menyatakan berat kosong itu direkod lebih awal, dan bila. Tetapkan berapa hari berat itu boleh diguna di **Tetapan > Umum**. 0 mematikannya.
 - **Tarikh tamat:** isi pada setiap lori, pemandu dan weighbridge. **Senarai > Tarikh tamat** menunjukkan apa yang perlu diperbaharui, operator nampak peringatan semasa lori itu ditimbang, dan laporan harian menyenaraikannya.
 
@@ -121,7 +128,7 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 
 - **Giliran:** tempah slot masa untuk lori, atau tekan **Lori sampai** untuk beri nombor. **Panggil** memaparkan nombor di skrin luar. Selepas weigh in, lori keluar daripada giliran.
 - **Pesanan:** pilih pesanan semasa weigh in. Halaman itu menunjukkan jumlah yang sudah dihantar dan bakinya. Isi berat pada DO untuk melihat bezanya.
-- **Had muatan:** tetapkan bagi setiap jenis kenderaan di **Tetapan > Umum**, atau bagi satu lori dalam **Senarai**. Had ialah untuk lori dan muatan sekali. Boleh tetapkan supaya hanya admin melepaskan lori yang lebih muatan.
+- **Had muatan:** tetapkan bagi setiap jenis kenderaan di **Tetapan > Umum**, atau bagi satu lori dalam **Senarai**. Had ialah untuk lori dan muatan sekali. Boleh tetapkan supaya hanya admin atau penyelia melepaskan lori yang lebih muatan.
 - Setiap modul boleh ditutup di **Tetapan > Umum**.
 
 ## Kamera, lampu dan palang
@@ -132,6 +139,16 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 - **DockNet hanya menghantar arahan buka. Palang mesti ada sensor keselamatan (loop atau photocell) dan pengawal sendiri supaya tidak menutup ke atas lori atau orang.**
 - **Skrin luar:** buka pautannya pada TV atau tablet. Ia menunjukkan berat, arahan kepada pemandu dan giliran seterusnya.
 
+## Kiosk pemandu
+
+1. Buka **Tetapan > Weighbridge**, pilih **Skrin pemandu**, kemudian di bawah **Kiosk pemandu** pilih di mana pemandu berada: dalam lori, atau di luar.
+2. Buka pautan kiosk pada skrin sentuh di sebelah weighbridge.
+
+- Pemandu menaip plat, memilih hantar atau ambil barang, syarikat dan produk, kemudian menekan **Weigh in sekarang**. Semasa keluar, plat sahaja yang perlu.
+- Berat datang daripada indicator, sama seperti operator. Pemandu tidak boleh memasukkan berat.
+- Treler, lori lebih muatan dan apa-apa yang perlukan keputusan diserahkan kepada operator, dan tiada apa direkodkan.
+- Sesiapa yang ada pautan boleh menggunakan kiosk. Tekan **Buat pautan baharu** jika pautan itu tersebar.
+
 ## Harga, invois dan penghantaran
 
 - Tetapkan harga satu tan bagi setiap produk, bagi satu syarikat, atau pada pesanan. **Invois > Belum diinvois** mengumpulkan tiket yang belum masuk invois.
@@ -139,6 +156,32 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 - **Bayaran:** tekan **Rekod bayaran** pada invois untuk jumlah penuh atau sebahagian. Setiap bayaran ada resit sendiri untuk dihantar. Bayaran yang tersilap boleh dibatalkan dengan sebab, dan nombornya tidak diguna semula.
 - Belian menjadi penyata pembekal untuk bayaran.
 - Emel perlukan server emel sendiri (SMTP) di **Tetapan > Penghantaran**. DockNet boleh mengemel slip apabila lori keluar dan laporan setiap hari. WhatsApp dibuka dengan butiran siap ditulis untuk dihantar.
+
+### Penyata dan baki
+
+**Invois > Baki** menyenaraikan siapa berhutang dengan anda dan siapa yang anda hutang, dikumpulkan ikut berapa hari sudah lewat. Buka syarikat untuk penyatanya, kemudian hantar, cetak atau simpan sebagai Excel.
+
+### Sistem perakaunan
+
+Tekan **Eksport** di halaman **Invois**, pilih sistem dan tempoh, dan isi kod akaun sekali sahaja. SQL Account dan AutoCount mendapat fail Excel, Xero dan QuickBooks mendapat CSV, dan ada fail Excel biasa untuk sistem lain. Setiap muatan ialah satu baris, dan jumlahnya sama dengan invois hingga ke sen.
+
+- Nama lajur mengikut fail import setiap sistem, tetapi belum disemak dengan setiap versi. Kali pertama, bandingkan pada skrin import dan cuba dengan satu invois.
+- QuickBooks Online tidak menerima nota kredit daripada fail. DockNet memberitahu berapa yang perlu dimasukkan sendiri.
+
+### WhatsApp automatik
+
+DockNet boleh menghantar slip apabila lori keluar, invois apabila dikeluarkan, dan penyata pada 1 hari bulan. Ini menggunakan WhatsApp Cloud API daripada Meta, yang mengenakan bayaran untuk mesej.
+
+1. Di Meta for Developers, tambah WhatsApp pada aplikasi perniagaan. Salin **phone number ID** dan **access token** yang kekal.
+2. Isi kedua-duanya di **Tetapan > Penghantaran** dan tekan **Uji**.
+3. Tekan **Templat mesej** dan tambah empat teks itu dalam WhatsApp Manager. Meta perlu meluluskannya sebelum boleh dihantar.
+4. Hidupkan apa yang hendak dihantar. Ia pergi ke nombor telefon syarikat yang disimpan dalam **Senarai**.
+
+### Portal pelanggan
+
+Buka syarikat dalam **Senarai** dan tekan **Buat pautan**. Dengan pautan itu, syarikat melihat muatan, slip, pesanan, invois dan penyatanya sendiri, dan tiada apa tentang syarikat lain. Tiada password, jadi hantar kepada syarikat itu sahaja. Pautan boleh diganti atau dimatikan bila-bila masa.
+
+Pelanggan di luar rangkaian perlukan alamat yang sampai ke PC ini. Letakkan DockNet di belakang reverse proxy HTTPS atau tunnel, kemudian isi alamatnya di **Tetapan > Sambungan**.
 
 ## MyInvois (e-Invois LHDN)
 
@@ -161,10 +204,22 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 - DockNet menggunakan e-invois versi 1.0 yang tidak perlukan sijil digital. LHDN merancang untuk menamatkan versi itu pada tarikh yang belum diumumkan.
 - Sahkan jenis cukai, kod MSIC dan kod klasifikasi dengan akauntan anda.
 
+## Pengguna dan peranan
+
+Tambah pengguna di **Tetapan > Pengguna**.
+
+| Peranan | Boleh buat |
+|---|---|
+| Admin | Semua perkara, termasuk tetapan dan pengguna |
+| Penyelia | Penimbangan, berat manual, pembetulan, senarai dan pesanan |
+| Operator | Penimbangan, giliran dan yard |
+| Akaun | Harga, invois, bayaran, eksport, senarai dan pesanan. Tiada penimbangan |
+| Pemerhati | Lihat rekod dan laporan sahaja |
+
 ## Pembetulan dan sejarah
 
 - **Betulkan butiran** pada tiket mengubah plat, urusan, syarikat, produk, nombor DO dan catatan. Berat, masa dan pemandu tidak boleh diubah: batalkan tiket dan timbang semula.
-- Operator boleh betulkan tiket selagi lori masih di dalam. Tiket yang selesai perlu admin dan sebab.
+- Operator boleh betulkan tiket selagi lori masih di dalam. Tiket yang selesai perlu admin atau penyelia, dan sebab.
 - Tiket ditanda **Dibetulkan** dan menyimpan nilai lama. Slip menunjukkan siapa yang membetulkan dan bila.
 - **Tetapan > Sejarah** (admin) menyenaraikan setiap timbangan, pembetulan, pembatalan, perubahan senarai, perubahan tetapan dan log masuk, dengan tapisan tarikh, jenis dan orang.
 
@@ -173,7 +228,7 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 - Frame rosak atau tidak lengkap ditolak. Checksum disemak bagi format yang memilikinya.
 - Median tiga bacaan membuang satu bacaan yang melompat akibat gangguan.
 - Berat mesti kekal dalam toleransi sepanjang tempoh stabil.
-- Server mengambil berat sendiri. Browser tidak boleh menghantar nilai berat, kecuali entri manual oleh admin yang ditanda pada tiket.
+- Server mengambil berat sendiri. Browser tidak boleh menghantar nilai berat, kecuali entri manual oleh admin atau penyelia, yang ditanda pada tiket.
 - Selepas simpan, kenderaan mesti turun sebelum berat seterusnya boleh direkod.
 
 ## Data

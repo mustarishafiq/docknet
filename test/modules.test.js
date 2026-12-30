@@ -230,7 +230,7 @@ test('rahsia, API, webhook, emel, PDF dan backup luar', { timeout: 50000 }, asyn
   const isPdf = (x) => { assert.equal(x.type, 'application/pdf'); assert.equal(x.body.subarray(0, 5).toString(), '%PDF-'); };
   isPdf(await op('pdf-slip?id=1&lang=ms', null, 'raw')); isPdf(await op(`pdf-report?from=${today()}&to=${today()}`, null, 'raw')); assert.equal((await op('invoices')).status, 403); assert.equal((await op('prices')).status, 403);
   await admin('price', { type: 'receive', product: 'Pasir', party: '', price: 20, since: today() }); const inv = await admin('invoice', { type: 'receive', party: 'Kuari Maju', from: today(), to: today() }); assert.equal(inv.body.total, 360);
-  isPdf(await admin(`pdf-invoice?id=${inv.body.id}`, null, 'raw')); assert.equal((await op('send', { kind: 'invoice', id: inv.body.id, to: 'a@b.co' })).status, 400); assert.equal((await op('pdf-invoice?id=1')).status, 403);
+  isPdf(await admin(`pdf-invoice?id=${inv.body.id}`, null, 'raw')); assert.equal((await op('send', { kind: 'invoice', id: inv.body.id, to: 'a@b.co' })).status, 403); assert.equal((await op('pdf-invoice?id=1')).status, 403);
   assert.equal((await op('send', { kind: 'slip', id: 1, to: 'a@b.co' })).status, 200);
   // Backup dihantar, disulitkan dan boleh dipulihkan
   assert.equal((await admin('backup', {})).status, 200); const [url, z] = puts.at(-1); assert.match(url, /^\/dn\/docknet-[0-9a-f]{6}-\d{8}\.db\.gz\.enc$/);

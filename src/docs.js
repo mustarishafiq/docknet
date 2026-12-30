@@ -118,4 +118,21 @@ function report(rows, { from, to, scale, due = [] }, c, lang) {
   d.table([{ label: L('Out'), w: 2.6, get: (r) => time(r.at) }, { label: L('Ticket'), w: 2.5, get: (r) => r.ticket_no }, { label: L('Plate'), w: 1.5, get: (r) => r.plate }, { label: L('Purpose'), w: 1.9, get: (r) => L(TYPE[r.type]) }, { label: L('Company'), w: 2.6, get: (r) => r.party || '–' }, { label: L('Product'), w: 2.4, get: (r) => [r.product, r.unit].filter(Boolean).join(', ') || '–' }, { label: 'Net (kg)', w: 1.5, align: 'right', get: (r) => kg(r.net) }], rows, { size: 7.5 });
   return d.end((i, n) => `${c.company}   ${L('Page {0} of {1}', i, n)}`);
 }
-module.exports = { slip, invoice, receipt, report, docName, payName, dueLine, PAY, cash, kg };
+// Penyata akaun: baki awal, setiap pergerakan, baki akhir dan umur hutang.
+const MOVE = { inv: 'Invoice', dn: 'Debit note', cn: 'Credit note', rn: 'Refund note', pay: 'Payment' };
+function statement(s, c, lang) {
+  const { L, day } = tools(lang), d = new Pdf('a4', 40), R = d.w - d.m, sale = s.type === 'dispatch', m = (n) => (n ? cash(n) : '');
+  letterhead(d, c, L('STATEMENT OF ACCOUNT'), `${day(s.from)} – ${day(s.to - 1)}`);
+  const top = d.y; d.text(sale ? L('Customer') : L('Supplier'), d.m, d.y + 10, { size: 9, color: SOFT }); d.y += 15; d.para(s.party, d.m, 270, { size: 12, bold: true }); if (s.address) d.para(s.address, d.m, 270, { size: 9.5 });
+  d.rect(R - 200, top, 200, 46, '#e3ebff').text(sale ? L('Amount to pay') : L('Amount we owe'), R - 188, top + 17, { size: 9, color: SOFT }).text(cash(s.closing, c.currency), R - 188, top + 36, { size: 15, bold: true });
+  d.y = Math.max(d.y, top + 46) + 16;
+  const rows = [{ label: L('Opening balance'), balance: s.opening, at: s.from }, ...s.rows];
+  d.table([{ label: L('Date'), w: 2.1, get: (r) => day(r.at) }, { label: L('Document'), w: 2.4, get: (r) => r.label || L(MOVE[r.kind]) }, { label: L('Number'), w: 2.5, get: (r) => r.no || '' }, { label: L('Details'), w: 3, get: (r) => r.note || (r.due ? L('Due {0}', day(r.due)) : '') }, { label: L('Charges'), w: 2, align: 'right', get: (r) => m(r.debit) }, { label: L('Credits'), w: 2, align: 'right', get: (r) => m(r.credit) }, { label: L('Balance'), w: 2.2, align: 'right', bold: true, get: (r) => cash(r.balance) }], rows, { size: 8.5 });
+  if (d.y > d.h - 170) d.add();
+  d.y += 16; const a = s.ageing, cells = [[L('Not due'), a.current], [L('1 to 30 days'), a.d30], [L('31 to 60 days'), a.d60], [L('61 to 90 days'), a.d90], [L('Over 90 days'), a.over], ...(a.credit ? [[L('Unused credit'), a.credit]] : [])], w = (R - d.m) / cells.length;
+  d.text(L('How long it has been due'), d.m, d.y + 10, { size: 9, color: SOFT }); d.y += 18; d.rect(d.m, d.y, R - d.m, 42, '#f2f5fa');
+  cells.forEach(([k, v], i) => d.text(k, d.m + i * w + 10, d.y + 16, { size: 8.5, color: SOFT, max: w - 14 }).text(cash(v), d.m + i * w + 10, d.y + 32, { size: 10.5, bold: true, color: v > 0 && i > 0 && i < 5 ? '#b3261e' : INK })); d.y += 58;
+  if (sale && c.bank) { d.para(L('Payment details'), d.m, 400, { size: 9, color: SOFT }); d.para(c.bank, d.m, R - d.m, { size: 9.5 }); }
+  return d.end((i, n) => `${s.party}   ${L('Page {0} of {1}', i, n)}`);
+}
+module.exports = { statement, dateText: (t, lang) => tools(lang).day(t), slip, invoice, receipt, report, docName, payName, dueLine, PAY, cash, kg };

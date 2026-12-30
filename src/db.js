@@ -16,13 +16,15 @@ const DEFAULTS = {
   modQueue: true, modOrders: true, modInvoices: true, slotMinutes: 30, slotMax: 4, slotFrom: '08:00', slotTo: '17:00',
   regNo: '', phone: '', email: '', bank: '', currency: 'RM', taxName: '', taxRate: 0, dueDays: 30,
   photoDays: 365, plateUrl: '', plateToken: '',
-  smtpHost: '', smtpPort: 587, smtpUser: '', smtpPass: '', mailFrom: '', mailSlips: false, reportTo: '', reportTime: '18:00', reportLang: 'en',
+  smtpHost: '', smtpPort: 587, smtpUser: '', smtpPass: '', mailFrom: '', mailSlips: false, mailInvoices: false, mailStatements: false, reportTo: '', reportTime: '18:00', reportLang: 'en',
+  waPhoneId: '', waToken: '', waLang: 'en', waSlips: false, waInvoices: false, waStatements: false,
+  publicUrl: '', accApp: 'sql', accSales: '', accPurchase: '', accTax: '', accNoTax: '',
   hookUrl: '', hookSecret: '', cloud: 'off', cloudFolder: '', cloudUrl: '', cloudBucket: '', cloudRegion: '', cloudPath: '', cloudUser: '', cloudPass: '', backupPass: '', cloudPhotos: false,
   hubRole: 'off', hubUrl: '', hubKey: '', hubLists: false,
   mi: 'off', miId: '', miSecret: '', miAuto: false, miBig: false, miTaxType: '01', miClass: '022', coTin: '', coBrn: '', coSst: '', coMsic: '', coActivity: '', coCity: '', coPost: '', coState: '',
 };
 // Kata laluan dan token: disimpan di server sahaja. Tidak dihantar ke browser dan tidak ditulis dalam sejarah.
-const SECRETS = ['plateToken', 'smtpPass', 'hookSecret', 'cloudPass', 'backupPass', 'hubKey', 'miSecret'];
+const SECRETS = ['plateToken', 'smtpPass', 'hookSecret', 'cloudPass', 'backupPass', 'hubKey', 'miSecret', 'waToken'];
 const RULES = { withSim: true, tareLimit: DEFAULTS.tareLimit, tareDays: DEFAULTS.tareDays, expDays: DEFAULTS.expDays, limits: {}, overAdmin: false, slotMinutes: 30, slotMax: 4, hook: '', mailSlips: false };
 
 const NO_SIM = "AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'";
@@ -56,7 +58,7 @@ class Store {
       CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS counters (day TEXT PRIMARY KEY, n INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('admin','operator')), pass TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+        role TEXT NOT NULL, pass TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
       CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS tickets (
         id INTEGER PRIMARY KEY, ticket_no TEXT UNIQUE NOT NULL, status TEXT NOT NULL CHECK (status IN ('open','closed','void')),
@@ -89,7 +91,14 @@ class Store {
     this.column('tickets', 'vehicle', "TEXT NOT NULL DEFAULT 'lori'");
     this.column('tickets', 'in_dw', 'REAL'); this.column('tickets', 'out_driver', 'TEXT'); this.column('tickets', 'out_dw', 'REAL');
     this.column('weighings', 'driver', "TEXT NOT NULL DEFAULT ''"); this.column('weighings', 'dw', 'REAL');
+    this.freeRoles();
     this.initLists();
+  }
+  // Database lama mengehadkan peranan kepada dua sahaja. Jadual dibina semula tanpa had itu; peranan disemak oleh server.
+  freeRoles() {
+    if (!/CHECK/.test(this.get("SELECT sql FROM sqlite_master WHERE name='users'").sql)) return;
+    this.db.exec('PRAGMA foreign_keys=OFF');
+    try { this.tx(() => this.db.exec('CREATE TABLE users_new (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, pass TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1); INSERT INTO users_new SELECT id,username,name,role,pass,active FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users')); } finally { this.db.exec('PRAGMA foreign_keys=ON'); }
   }
   column(table, name, type) {
     if (!this.all(`PRAGMA table_info(${table})`).some((c) => c.name === name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
@@ -480,5 +489,5 @@ class Store {
     return { count: list.length, at: last ? fs.statSync(path.join(dir, last)).mtimeMs : null, folder: path.resolve(dir) };
   }
 }
-Object.assign(Store.prototype, require('./lists')(AppError), require('./ops')(AppError, DEFAULTS), require('./office')(AppError), require('./notes')(AppError), require('./extras')(AppError), require('./sites')(AppError));
+Object.assign(Store.prototype, require('./lists')(AppError), require('./ops')(AppError, DEFAULTS), require('./office')(AppError), require('./notes')(AppError), require('./extras')(AppError), require('./sites')(AppError), require('./accounts')(AppError));
 module.exports = { Store, AppError, DEFAULTS, SECRETS, RULES };

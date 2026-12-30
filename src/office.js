@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { linkOf } = require('./myinvois');
 const { CREDITED, COMBO, NOTE } = require('./notes');
 const { PAID, LEFT } = require('./extras');
+const { number, okNumber } = require('./whatsapp');
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const sen = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const PREFIX = { dispatch: 'INV', receive: 'PS' };
@@ -158,10 +159,15 @@ module.exports = (AppError) => ({
   event(name, data) { if (this.rules.hook) this.addJob('hook', this.rules.hook, { event: name, at: new Date().toISOString(), data: data() }); },
   closed(id) {
     this.event('ticket.completed', () => this.publicTicket(id));
-    if (!this.rules.mailSlips) return;
-    const to = this.get('SELECT p.email FROM parties p JOIN tickets t ON t.party=p.name COLLATE NOCASE WHERE t.id=?', id)?.email;
-    if (to) this.addJob('slip', to, { id });
+    this.tell('slip', this.get('SELECT p.email,p.phone FROM parties p JOIN tickets t ON t.party=p.name COLLATE NOCASE WHERE t.id=?', id), { id });
   },
+  // Emel dan WhatsApp automatik kepada syarikat, jika dihidupkan dan ada alamatnya.
+  tell(kind, who, body) {
+    const on = this.rules.auto || {};
+    if (on.mail?.includes(kind) && who?.email) this.addJob(kind, who.email, body);
+    if (on.wa?.includes(kind) && okNumber(who?.phone)) this.addJob(`wa-${kind}`, number(who.phone), body);
+  },
+  tellInvoice(v) { this.tell('invoice', this.get('SELECT email,phone FROM parties WHERE name=?', v.party), { id: v.id }); },
   nextJob() { return this.get('SELECT * FROM jobs WHERE done_at IS NULL AND failed=0 AND next_at<=? ORDER BY id LIMIT 1', Date.now()); },
   jobDone(j, error) {
     if (!error) return void this.run('UPDATE jobs SET done_at=?,error=NULL,tries=tries+1 WHERE id=?', Date.now(), j.id);

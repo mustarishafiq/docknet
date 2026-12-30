@@ -19,7 +19,7 @@ const STATUS = { open: [L('On site'), 'wait'], closed: [L('Completed'), 'ok'], v
 const SOURCE = { serial: 'Indicator', tcp: 'Indicator', sim: L('Simulated'), manual: 'Manual', tare: L('Recorded') };
 const tag = (s) => `<span class="tag ${STATUS[s][1]}">${STATUS[s][0]}</span>`;
 
-let me, company, system, mods = {}, scales = [], scaleId = 1, at = '',  live = { status: 'offline' }, stream, page = 'weigh', busy = false;
+let me, can = {}, company, system, mods = {}, scales = [], scaleId = 1, at = '',  live = { status: 'offline' }, stream, page = 'weigh', busy = false;
 let type = 'receive', vehicle = 'lori', units = [], picked = null, open = [], pageTimer;
 
 async function api(path, body) {
@@ -94,16 +94,35 @@ function draggable(el, close) {
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
 }
 let returnFocus;
-function modal(title, html) {
+// Baris tindakan di kaki pop-up: butang utama di kanan, paling banyak dua lagi di sebelahnya, selebihnya dalam menu.
+// Setiap item: [id, ikon, label, pilihan]. Pilihan: pri, show, red, href, form.
+function acts(list) {
+  list = list.filter(Boolean); const small = list.length < 4, inRow = list.filter(([, , , o = {}]) => o.pri || o.show || small), rest = list.filter((x) => !inRow.includes(x));
+  const el = ([id, i, t, o = {}], menu) => { const cls = menu ? (o.red ? 'red' : '') : `btn ${o.pri ? 'pri' : ''} ${o.red ? 'red' : ''}`; return o.href ? `<a id="${id}" class="${cls}" href="${o.href}" ${o.dl ? 'download' : 'target="_blank" rel="noopener"'}>${svg(i)}<span>${t}</span></a>` : `<button type="${o.form ? 'submit' : 'button'}" id="${id}" class="${cls}" ${o.form ? `form="${o.form}"` : ''}>${svg(i)}<span>${t}</span></button>`; };
+  return `<div class="acts foot2 n${inRow.length}">${rest.length ? `<span class="morebox"><button type="button" class="btn" data-more aria-expanded="false" aria-label="${L('More')}">${svg('dots')}</button><span class="pop" hidden>${rest.map((x) => el(x, true)).join('')}</span></span>` : ''}${inRow.map((x) => el(x)).join('')}</div>`;
+}
+const popShut = (keep) => $$('[data-more][aria-expanded=true]').forEach((b) => { if (b === keep) return; b.setAttribute('aria-expanded', 'false'); b.nextElementSibling.hidden = true; });
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-more]'); popShut(b); if (b) { const on = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', on); b.nextElementSibling.hidden = !on; if (on) $('button,a', b.nextElementSibling)?.focus({ preventScroll: true }); } });
+// Butang simpan pada akhir isi dipindahkan ke kaki pop-up supaya sentiasa kelihatan.
+let formNo = 0;
+function footOf(m) {
+  const body = $('.mbody', m), last = body.lastElementChild, f = last?.matches('form') ? last : null, row = f ? f.lastElementChild : last;
+  if (!row?.matches('.acts, .save') || (f && $$('form', body).length > 1 && !row.matches('.save'))) return;
+  if (f) { f.id ||= 'mf' + ++formNo; for (const b of row.matches('button') ? [row] : $$('button', row)) if (b.type !== 'button') b.setAttribute('form', f.id); }
+  const foot = document.createElement('div'); foot.className = 'mfoot'; foot.append(row); m.append(foot);
+  if (f && !f.childElementCount) f.hidden = true;
+}
+const factOf = (k, v, wideOne) => (v ? `<div class="${wideOne ? 'full' : ''}"><small>${k}</small><b>${v}</b></div>` : '');
+function modal(title, html, head) {
   const old = $('.shade:not(.bye)');
   if (!old) returnFocus = document.activeElement;
   const d = document.createElement('div');
   d.className = 'shade' + (old ? ' swap' : '');
-  d.innerHTML = `<section class="modal box" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="head grab"><h2>${esc(title)}</h2><button class="x" aria-label="${L('Close')}">×</button></div>${html}</section>`;
+  d.innerHTML = `<section class="modal box" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="head grab">${head || `<h2>${esc(title)}</h2>`}<button class="x" aria-label="${L('Close')}">×</button></div><div class="mbody">${html}</div></section>`;
   old?.remove(); $('#layer').append(d); document.body.classList.add('lock');
   $('.x', d).onclick = closeModal;
   d.onmousedown = (e) => { if (e.target === d) closeModal(); };
-  const m = $('.modal', d);
+  const m = $('.modal', d); footOf(m);
   draggable(m, closeModal);
   (wide.matches && $('input, textarea', m) || $('.x', d)).focus({ preventScroll: true });
   return m;
@@ -136,7 +155,7 @@ wide.addEventListener('change', () => { closePanel(); markNav(); });
 addEventListener('keydown', (e) => {
   const m = $('.modal');
   if (!m) { if (e.key === 'Escape') closePanel(); return; }
-  if (e.key === 'Escape') return closeModal();
+  if (e.key === 'Escape') { if ($('[data-more][aria-expanded=true]', m)) return popShut(); return closeModal(); }
   if (e.key !== 'Tab') return;
   const f = $$('button,input,textarea,select,a', m).filter((x) => !x.disabled && x.offsetParent);
   if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f.at(-1).focus(); }
@@ -154,11 +173,12 @@ const SCENE = '<div class="scene" aria-hidden="true"><div class="photo"></div><i
 const PIC = { lori: 'lori', container: 'kontena', tank: 'tank' };
 const mini = (v) => `<span class="mini"><img src="${PIC[v]}.webp" alt=""></span>`;
 const ICON = {
+  dots: '<path d="M6 12h.01M12 12h.01M18 12h.01"/>', book: '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11M9 8h6"/>', sheet: '<path d="M4 5h16v14H4zM4 10h16M4 14.500h16M10 5v14"/>', shield: '<path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4"/>', tap: '<path d="M9 12V5.500a1.500 1.500 0 0 1 3 0V11l5 1.200a2 2 0 0 1 1.500 2.300L17.500 20H10l-4-5.500a1.500 1.500 0 0 1 2.300-1.900z"/>',
   warn: '<path d="M12 6v7M12 17.500v.5"/>', clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.500V12l3 2"/>', edit: '<path d="M5 19l1-4L16 5l3 3L9 18zM14 7l3 3"/>', gauge: '<path d="M9 4h6M10 4v6l-5 8a1.500 1.500 0 0 0 1.300 2.200h11.400A1.500 1.500 0 0 0 19 18l-5-8V4M8 15h8"/>',
   sites: '<path d="M12 21s-6.500-5.600-6.500-10.500a6.500 6.500 0 0 1 13 0C18.500 15.400 12 21 12 21z"/><circle cx="12" cy="10.500" r="2.300"/>', head: '<path d="M4 21V6l8-3v18M12 9h8v12M3 21h18M7 9h2M7 13h2M7 17h2M15.500 13h1.500M15.500 17h1.500"/>',
   left: '<path d="M14.500 6l-6 6 6 6"/>', right: '<path d="M9.500 6l6 6-6 6"/>',
   weigh: '<path d="M5 20h14L16.500 9h-9zM12 9V5m-3 0h6"/>', summary: '<path d="M4 20V11M10 20V4M16 20v-7M21 20H2"/>',
-  yard: '<path d="M3 7h18v10H3zM7.500 10.500v3M12 10.500v3M16.500 10.500v3"/>',
+  left2: '<path d="M12 4v11M7 10.500l5 5 5-5M5 20h14"/>', yard: '<path d="M3 7h18v10H3zM7.500 10.500v3M12 10.500v3M16.500 10.500v3"/>',
   drivers: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>', more: '<path d="M5 7h14M5 12h14M5 17h14"/>', exit: '<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="2"/><circle cx="17.500" cy="18" r="2"/>', out: '<path d="M14 4H5v16h9M10 12h11M17 8l4 4-4 4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', cplus: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM12 7.500v6M9 10.500h6"/>', cminus: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 10.500h6"/>', refund: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM15 10.500H9.500M11.500 8L9 10.500l2.500 2.500"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', merge: '<path d="M6 4v4c0 4 6 4 6 8v4M18 4v4c0 4-6 4-6 8"/>', back: '<path d="M10 6l-6 6 6 6M4 12h16"/>', print: '<path d="M7 9V4h10v5M7 17H4V9h16v8h-3M7 14h10v6H7z"/>', undo: '<path d="M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3"/>',
   eye: '<path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/>', off: '<path d="M4 4l16 16M9.5 6.4A9 9 0 0 1 12 6c5.5 0 9 6 9 6a16 16 0 0 1-2.5 3.1M6 8a15 15 0 0 0-3 4s3.5 6 9 6a9 9 0 0 0 3-.5"/>', trash: '<path d="M5 7h14M10 4h4M7 7l1 13h8l1-13"/>', ban: '<circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/>',
@@ -184,8 +204,8 @@ function refill() {
 async function start() {
   stream?.close(); stream = null; clearInterval(pageTimer); closeModal(); $('#app').classList.remove('open'); document.body.classList.remove('lock');
   const r = await api('me');
-  me = r.user; setUp(r); company = r.company; system = r.system; document.title = system;
-  if (me) { shell(); connect(); const p = sessionStorage.getItem('page'); sessionStorage.removeItem('page'); return go(PAGES().some(([k]) => k === p) ? p : 'weigh'); }
+  me = r.user; can = r.can || {}; setUp(r); company = r.company; system = r.system; document.title = system;
+  if (me) { shell(); connect(); const p = sessionStorage.getItem('page'); sessionStorage.removeItem('page'); return go(PAGES().some(([k]) => k === p) ? p : PAGES()[0][0]); }
   $('#app').className = '';
   $('#app').innerHTML = `<div class="login"><div class="stage" data-s="">${SCENE}<div class="read"><h1>${L('Weigh it right,')}<br>${L('record it instantly.')}</h1><p>${L('Weights go straight from the indicator to the ticket.')}</p></div></div><form>
     <div class="head"><img src="icon.svg" width="52" alt="">${LANGS()}</div><div><h1>${r.setup ? L('Create the admin account') : L('Log in to {0}', esc(system))}</h1>
@@ -198,7 +218,7 @@ async function start() {
   $('form').onsubmit = guard(async (e) => { await api(r.setup ? 'setup' : 'login', values(e.target)); await start(); });
 }
 function setUp(r) {
-  mods = { ...r.mods, mail: r.mail, cur: r.currency, doLimit: r.do_limit }; scales = r.scales || [];
+  mods = { ...r.mods, mail: r.mail, wa: r.wa, url: r.public_url, cur: r.currency, doLimit: r.do_limit }; scales = r.scales || [];
   const old = scaleId; scaleId = (scales.find((s) => s.id === +(localStorage.getItem('scale') || 1)) || scales[0])?.id || 1;
   if (at && !scales.some((s) => at === String(s.id) || at === 'site:' + s.site)) at = '';
   return old !== scaleId;
@@ -212,7 +232,7 @@ const tabs = (name, list, cur, cls = '') => `<div class="tabs ${cls}" role="grou
 const pick = (name, list, cur, label, cls = '') => `<select class="pick ${cls}" data-pick="${name}" aria-label="${label}">${list.map(([k, v]) => `<option value="${esc(k)}" ${String(k) === String(cur) ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
 const onPick = (name, fn) => { const s = $(`[data-pick=${name}]`); if (s) { s.oninput = (e) => e.stopPropagation(); s.onchange = () => fn(s.value); } };
 const onAt = () => { if ($('#at')) $('#at').onchange = (e) => { at = e.target.value; go(page); }; };
-const PAGES = () => [['weigh', L('Weigh')], ...(mods.queue ? [['queue', L('Queue')]] : []), ['yard', 'Yard'], ['records', L('Records')], ['drivers', L('Drivers')], ...(mods.orders ? [['orders', L('Orders')]] : []), ...(mods.invoices && me.role === 'admin' ? [['invoices', L('Invoices')]] : []), ['lists', L('Lists')], ['summary', L('Summary')], ...(mods.sites ? [['sites', L('Sites')]] : []), ...(me.role === 'admin' ? [['settings', L('Settings')]] : [])];
+const PAGES = () => [...(can.weigh ? [['weigh', L('Weigh')]] : []), ...(mods.queue && can.weigh ? [['queue', L('Queue')]] : []), ['yard', 'Yard'], ['records', L('Records')], ['drivers', L('Drivers')], ...(mods.orders ? [['orders', L('Orders')]] : []), ...(mods.invoices && can.money ? [['invoices', L('Invoices')]] : []), ['lists', L('Lists')], ['summary', L('Reports')], ...(mods.sites ? [['sites', L('Sites')]] : []), ...(can.system ? [['settings', L('Settings')]] : [])];
 const brand = () => `<b>${esc(system)}</b>${company === 'Your Company' ? '' : `<small>${esc(company)}</small>`}`;
 const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 function shell() {
@@ -252,7 +272,7 @@ async function go(p) {
     if (main.childElementCount) { const a = anim(main, [{ opacity: 1 }, { opacity: 0, transform: 'translateY(-8px)' }], 130, { easing: IN, fill: 'forwards' }); await a.finished.catch(() => {}); a.cancel(); if (my !== turn) return; }
     $('#app').classList.toggle('w', p === 'weigh');
     if (p !== 'weigh') $('#panel').innerHTML = '';
-    main.innerHTML = SKEL; $('#tip')?.remove(); scrollTo(0, 0);
+    main.onclick = null; main.innerHTML = SKEL; $('#tip')?.remove(); scrollTo(0, 0);
   }
   main.classList.toggle('enter', !same);
   try { await ({ weigh: weighPage, queue: queuePage, orders: ordersPage, invoices: invoicesPage, yard: yardPage, drivers: driversPage, summary: summaryPage, records: recordsPage, lists: listsPage, sites: sitesPage, settings: settingsPage })[p](); } catch (e) { toast(e.message, true); }
@@ -354,7 +374,7 @@ const ago = (t) => { const m = Math.max(0, Math.floor((Date.now() - t) / 60000))
 async function weighPage() {
   picked = null; units = freshUnits();
   $('main').innerHTML = `${scales.length > 1 || scaleNow().barrier ? `<div class="head tools">${scales.length > 1 ? pick('scale', scales.map((s) => [s.id, s.name]), scaleId, L('Weighbridge')) : '<span></span>'}${scaleNow().barrier ? `<button type="button" class="btn" id="barrier">${svg('gate')}${L('Open barrier')}</button>` : ''}</div>` : ''}<section class="hero" aria-label="${L('Current weight')}"><div class="stage">${SCENE}<div class="read"><span class="pill"></span><div class="big num"><b></b><small>kg</small></div><p class="msg"></p><div class="prog" aria-hidden="true"><i></i></div></div></div><div class="act"><div class="id"></div><dl class="facts"></dl><button class="btn pri" id="openp" type="button">${svg('fix')}${L('Enter details')}</button></div></section><p class="note wait" id="trouble" hidden></p>
-    <div class="simbar" hidden><span><b class="tag wait">Simulator</b> ${me.role === 'admin' ? '<button class="link" id="tosetup">' + L('Connect indicator') + '</button>' : ''}</span><input type="number" id="simw" value="32450" min="0" step="10" aria-label="${L('Simulated weight (kg)')}"><button class="btn" id="on">${svg('weigh')}${L('Lorry on')}</button><button class="btn" id="off">${svg('exit')}${L('Lorry off')}</button></div>
+    <div class="simbar" hidden><span><b class="tag wait">Simulator</b> ${can.system ? '<button class="link" id="tosetup">' + L('Connect indicator') + '</button>' : ''}</span><input type="number" id="simw" value="32450" min="0" step="10" aria-label="${L('Simulated weight (kg)')}"><button class="btn" id="on">${svg('weigh')}${L('Lorry on')}</button><button class="btn" id="off">${svg('exit')}${L('Lorry off')}</button></div>
     ${mods.queue ? `<section class="card body" id="qstrip" hidden><div class="head"><h2>${L('Next in the queue')}</h2><span class="n" id="qn"></span><button class="link" id="allq">${L('Open queue')}</button></div><div class="trucks qrows list" id="qrows"></div></section>` : ''}<div class="two"><section class="card body"><div class="head"><h2>${L('Lorries on site')}</h2><span class="n" id="count"></span></div><div class="trucks list" id="inside"></div></section>
     <section class="card body"><div class="head"><h2>${L("Today's tickets")}</h2><button class="link" id="allrec">${L('View all')}</button></div><div class="tks list"></div></section></div><div id="lists"></div>`;
   $('#panel').innerHTML = `<form id="work" autocomplete="off"><div class="head grab"><div><h2 id="step"></h2><span id="no"></span></div><button type="button" class="x" id="closep" aria-label="${L('Close')}">×</button></div>
@@ -438,7 +458,7 @@ function rest() {
       <div class="grid tight"><label>${L('DO number')}<input name="do_no" maxlength="80" value="${esc(picked.do_no)}"></label>${doIn(picked.do_weight ?? '')}<label class="full">${L('Notes')}<input name="remarks" maxlength="240" value="${esc(picked.remarks)}"></label></div>`
     : `${pickv}<div class="pickt"><button type="button" data-t="receive"><i aria-hidden="true">↓</i><span>${L('Delivery')}<small>${L('Arrives loaded')}</small></span></button><button type="button" data-t="dispatch"><i aria-hidden="true">↑</i><span>${L('Collection')}<small>${L('Arrives empty')}</small></span></button></div>${onceBox()}${orderBox}
       <div class="grid tight"><label><span id="pl"></span><input name="party" list="l-party" maxlength="80"></label><label>${L('Product')}<input name="product" list="l-product" maxlength="80"></label></div>${drv}<div id="onceon" class="body" hidden><div class="lines" id="ocalc"></div>${cutBox()}</div>${more}`)
-    + `${c && n ? '<button type="button" class="btn" id="finish">' + svg('exit') + L('Lorry leaves without weighing again') + '</button>' : ''}${me.role === 'admin' ? '<button type="button" class="link" id="manual" style="justify-self:center">' + svg('fix') + L('Enter weight manually') + '</button>' : ''}`;
+    + `${c && n ? '<button type="button" class="btn" id="finish">' + svg('exit') + L('Lorry leaves without weighing again') + '</button>' : ''}${can.fix ? '<button type="button" class="link" id="manual" style="justify-self:center">' + svg('fix') + L('Enter weight manually') + '</button>' : ''}`;
   $('#foot').innerHTML = '<button class="btn pri save" id="save"></button>'; showNet(null);
   cutWire(); if ($('#once')) { $('#work').once.onchange = paint; $('#work').product.oninput = paint; }
   const df = $('#work'); df.driver.oninput = () => { driverInfo(); paint(); }; df.driver_off.onchange = () => { driverInfo(); paint(); };
@@ -568,7 +588,7 @@ function manualModal(f) {
 const jointText = (b) => L(b.joint_state === 'full' ? 'Chassis + container, loaded' : 'Chassis + container, empty');
 let view = 'yard', yardQ = '';
 async function yardPage() {
-  $('main').innerHTML = `<div class="head"><h1>Yard</h1><a class="btn" href="/api/export-boxes?lang=${lang}&at=${encodeURIComponent(at)}" download>${svg('download')}${L('Download CSV')}</a></div>
+  $('main').innerHTML = `<div class="head"><h1>Yard</h1>${dlMenu(['&format=xlsx', ''].map((x) => [x ? 'Excel' : 'CSV', 'sheet', `/api/export-boxes?lang=${lang}&at=${encodeURIComponent(at)}${x}`, 1]))}</div>
     ${tabs('w', [['yard', L('In the yard')], ['out', L('Left')]], view)}<div class="fbar"><input type="search" id="yq" class="sq" placeholder="${L('Number, company, product')}" aria-label="${L('Search units')}" value="${esc(yardQ)}">${atPick()}</div><p class="soft" id="ycount"></p><div class="boxes list"></div>`;
   $$('[data-w]').forEach((b) => { b.onclick = () => { view = b.dataset.w; go('yard'); }; }); onAt();
   let seq = 0, timer;
@@ -589,13 +609,13 @@ async function yardPage() {
 }
 function boxModal(b) {
   let state = b.state;
-  const y = b.status === 'yard', admin = me.role === 'admin', line = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
-  const m = modal(`${KIND[b.kind]} ${b.number}`, `<div class="calc"><div><span class="soft small">${L('Empty')}</span><b class="num">${kg(b.empty_w)}</b></div><div><span class="soft small">${L('Loaded')}</span><b class="num">${kg(b.full_w)}</b></div><div><span class="soft small">${L('Goods (kg)')}</span><b class="num">${kg(b.net)}</b></div></div>
-    <dl>${line(jointText(b), b.joint != null && kg(b.joint) + ' kg')}${line(L('In'), `${when(b.in_at)}<br><span class="soft small">${esc(b.in_plate)}, ${esc(b.in_no)}</span>`)}${line(L('Out'), b.out_at && `${when(b.out_at)}<br><span class="soft small">${esc(b.out_plate || b.removed)}${b.out_no ? ', ' + esc(b.out_no) : ''}</span>`)}</dl>
+  const y = b.status === 'yard' && can.weigh, admin = can.fix, mv = (i, tone, n, at, p, no) => `<li class="${tone}"><i>${svg(i)}</i><span class="mid"><b>${n}</b><small>${esc([p, no].filter(Boolean).join(', '))}</small></span><span class="r"><b>${when(at)}</b></span></li>`, wl = (k, v) => `<div><span>${k}</span><b class="num">${v == null ? L('not known yet') : `${kg(v)} kg`}</b></div>`;
+  const m = modal(`${KIND[b.kind]} ${b.number}`, `<section class="wsum ${b.net == null ? 'plain' : ''}"><div class="wb"><small>${L('Goods')}</small><b class="num">${b.net == null ? '–' : `${kg(b.net)}<i>kg</i>`}</b></div><div class="wl">${b.joint != null && b.empty_w == null && b.full_w == null ? wl(jointText(b), b.joint) : wl(L('Loaded'), b.full_w) + wl(L('Empty'), b.empty_w)}</div></section>
+    <ol class="tl">${mv('left2', 'in', L('Came in'), b.in_at, b.in_plate, b.in_no)}${b.out_at ? mv('exit', 'out', L('Went out'), b.out_at, b.out_plate || b.removed, b.out_no) : ''}</ol>
     ${y ? `<form id="mark"><h3>${L('Status in the yard')}</h3>${seg('ms', Object.entries(STATE), state)}<div class="grid tight"><label>${L('Company')}<input name="party" maxlength="80" value="${esc(b.party)}"></label><label>${L('Product')}<input name="product" maxlength="80" value="${esc(b.product)}"></label></div><button class="btn pri save">${svg('check')}${L('Save')}</button></form>` : ''}
     ${b.state === 'full' && (admin || y) ? `<div class="cutline"><span>${b.cut_pct || b.cut_kg ? `${L('Deduction')}<small>${esc(cutText(b))}${b.cut ? `, ${kg(b.cut)} kg` : ''}</small>` : L('No deduction')}</span><button class="btn sm" id="bcut">${svg('less')}${b.cut_pct || b.cut_kg ? L('Change') : L('Add')}</button></div>` : ''}
     ${admin ? `<details><summary>${L('Enter the empty weight manually')}</summary><form id="tare"><label>${L('Empty weight (kg)')}<input name="empty" type="number" step="any" min="100" required value="${esc(b.empty_manual ?? '')}"><small>${L('For example, the TARE value on the container door. Marked * in the list.')}</small></label><button class="btn">${svg('check')}${L('Save empty weight')}</button></form></details>` : ''}
-    ${admin && y ? '<details><summary>' + L('Remove from the yard list') + '</summary><form id="gone"><label>' + L('Reason') + '<input name="removed" minlength="5" maxlength="200" required placeholder="' + L('Example: left without being weighed') + '"></label><button class="btn red">' + L('Remove') + '</button></form></details>' : ''}`);
+    ${admin && y ? '<details><summary>' + L('Remove from the yard list') + '</summary><form id="gone"><label>' + L('Reason') + '<input name="removed" minlength="5" maxlength="200" required placeholder="' + L('Example: left without being weighed') + '"></label><button class="btn red">' + svg('trash') + L('Remove') + '</button></form></details>' : ''}`, `<span class="mt"><h2 class="cut">${esc(b.number)}</h2><small>${[KIND[b.kind], SIZE(b.size), esc(b.party), esc(b.product)].filter(Boolean).join(', ')}</small></span><span class="tag ${b.state === 'full' ? 'kont' : ''}">${STATE[b.state]}</span>`);
   const send = async (x, msg) => { await api('box', { id: b.id, ...x }); closeModal(); toast(msg); go('yard'); };
   if (y) {
     $$('[data-ms]', m).forEach((x) => { x.onclick = () => { state = x.dataset.ms; press('.modal [data-ms]', (q) => q.dataset.ms === state); }; });
@@ -636,8 +656,8 @@ async function driversPage() {
   await loadDrivers();
   if (page !== 'drivers') return;
   const on = drivers.filter((d) => d.active), due = on.filter((d) => d.due), ok = on.length - due.length;
-  $('main').innerHTML = `<div class="head"><h1>${L('Drivers')}</h1><button class="btn pri" id="newd">${svg('plus')}${L('Add driver')}</button></div>
-    ${on.length ? `<section class="week ${due.length ? 'wait' : 'ok'}"><div><b class="num">${L('{0} of {1}', ok, on.length)}</b><span>${L('drivers weighed in the last 7 days')}</span><div class="prog" aria-hidden="true"><i style="transform:scaleX(${ok / on.length})"></i></div></div>${due.length ? `<button class="btn pri" id="week">${N(due.length, 'Weigh the last one', 'Weigh the {0} left')}</button>` : '<span class="pill ok">' + L('All up to date') + '</span>'}</section>` : ''}
+  $('main').innerHTML = `<div class="head"><h1>${L('Drivers')}</h1>${can.weigh ? `<button class="btn pri" id="newd">${svg('plus')}${L('Add driver')}</button>` : ''}</div>
+    ${on.length ? `<section class="week ${due.length ? 'wait' : 'ok'}"><div><b class="num">${L('{0} of {1}', ok, on.length)}</b><span>${L('drivers weighed in the last 7 days')}</span><div class="prog" aria-hidden="true"><i style="transform:scaleX(${ok / on.length})"></i></div></div>${due.length && !can.weigh ? '' : due.length ? `<button class="btn pri" id="week">${svg('weigh')}${N(due.length, 'Weigh the last one', 'Weigh the {0} left')}</button>` : '<span class="pill ok">' + L('All up to date') + '</span>'}</section>` : ''}
     ${drivers.length ? `<div class="fbar"><input type="search" id="dq" class="sq" placeholder="${L('Search name or company')}" aria-label="${L('Search drivers')}" value="${esc(dq)}">${pick('dv', [['all', L('Active')], ['due', L('Due')], ['off', L('Inactive')]], dview, L('Show'))}</div>` : ''}<div class="people list"></div>`;
   const draw = () => {
     const q = dq.toLowerCase(), list = drivers.filter((d) => (dview === 'off' ? !d.active : d.active && (dview === 'all' || d.due)) && (d.name + ' ' + d.party).toLowerCase().includes(q));
@@ -646,7 +666,7 @@ async function driversPage() {
     `<div class="empty full nil"><i class="dot">${svg('drivers')}</i><p>${!drivers.length ? L('No drivers yet. Add a driver and their first weight.') : dview === 'due' && !q ? L('All drivers have been weighed.') : L('No drivers here.')}</p></div>`);
   };
   draw();
-  $('#newd').onclick = () => newDriver();
+  if ($('#newd')) $('#newd').onclick = () => newDriver();
   if ($('#week')) $('#week').onclick = () => driverModal(due[0], due.slice(1));
   onPick('dv', (v) => { dview = v; draw(); });
   if ($('#dq')) $('#dq').oninput = (e) => { dq = e.target.value; draw(); };
@@ -667,9 +687,9 @@ function newDriver(name = '') {
   });
 }
 function driverModal(d, queue, edit) {
-  const admin = me.role === 'admin', left = queue?.length;
+  const admin = can.lists, left = queue?.length;
   const m = modal(d.name, `<div class="who2"><span class="ava c${d.id % 5}" aria-hidden="true">${esc(initials(d.name))}</span><div><span class="soft">${esc(d.party || L('No company'))}</span><br>${d.weight == null ? L('Never weighed') : `<b class="num">${kg(d.weight)} kg</b>, ${L('weighed {0}', dayText(d.at))}`}</div></div>${dates(d)}
-    ${d.active ? `<form id="dw"><label>${L("This week's weight (kg)")}<input class="kgin num" name="weight" ${KGIN} required placeholder="${d.weight ?? '0.0'}"></label><div class="acts">${left ? '<button type="button" class="btn" id="skip">' + svg('right') + L('Skip') + '</button>' : ''}<button class="btn pri">${svg('check')}${left ? L('Save and next') : L('Save weight')}</button></div>${left ? `<p class="soft small">${N(left, '1 more driver after this', '{0} more drivers after this')}</p>` : ''}</form>` : ''}
+    ${d.active && can.weigh ? `<form id="dw"><label>${L("This week's weight (kg)")}<input class="kgin num" name="weight" ${KGIN} required placeholder="${d.weight ?? '0.0'}"></label><div class="acts">${left ? '<button type="button" class="btn" id="skip">' + svg('right') + L('Skip') + '</button>' : ''}<button class="btn pri">${svg('check')}${left ? L('Save and next') : L('Save weight')}</button></div>${left ? `<p class="soft small">${N(left, '1 more driver after this', '{0} more drivers after this')}</p>` : ''}</form>` : ''}
     ${d.history.length ? `<div class="body"><div class="head"><h3>${L('Weight history')}</h3>${spark(d.history)}</div><ol class="hist">${d.history.map((h, i) => { const p = d.history[i + 1], x = p ? Math.round((h.weight - p.weight) * 10) / 10 : 0; return `<li><span>${dm(h.at, { day: 'numeric', month: 'short', year: 'numeric' })}<small>${esc(h.by)}</small></span><span class="soft num">${x ? (x > 0 ? '+' : '-') + kg(Math.abs(x)) : ''}</span><b class="num">${kg(h.weight)} kg</b></li>`; }).join('')}</ol></div>` : ''}
     ${admin ? `<details ${edit ? 'open' : ''}><summary>${L('Edit details')}</summary><form id="di"><label>${L('Name')}<input name="name" required minlength="2" maxlength="80" value="${esc(d.name)}"></label><label>${L('Company')}<input name="party" maxlength="80" value="${esc(d.party)}"></label>${dateIn('licence', L('Driving licence valid until'), d.licence)}<div class="acts"><button type="button" class="btn ${d.active ? 'red' : ''}" id="dact">${svg(d.active ? 'off' : 'eye')}${d.active ? L('Deactivate') : L('Reactivate')}</button><button class="btn pri">${svg('check')}${L('Save details')}</button></div></form></details>` : ''}`);
   if (left) $('#skip', m).onclick = () => driverModal(drivers.find((x) => x.id === queue[0].id), queue.slice(1));
@@ -680,7 +700,7 @@ function driverModal(d, queue, edit) {
     }
     await driverDone(L('{0}: {1} kg saved', d.name, kg(+weight)), queue);
   };
-  if (d.active) $('#dw', m).onsubmit = guard((e) => send(e.target.weight.value));
+  if (d.active && can.weigh) $('#dw', m).onsubmit = guard((e) => send(e.target.weight.value));
   if (!admin) return m;
   $('#di', m).onsubmit = guard(async (e) => { await api('driver', { id: d.id, ...values(e.target) }); await driverDone(L('Details saved')); });
   $('#dact', m).onclick = guard(async () => { await api('driver', { id: d.id, active: !d.active }); await driverDone(L(d.active ? '{0} deactivated' : '{0} activated', d.name)); });
@@ -740,7 +760,7 @@ async function listsPage() {
   await loadLists();
   if (page !== 'lists') return;
   if (ltab === 'due') { $('main').innerHTML = `<div class="head"><h1>${L('Lists')}</h1></div>${tabs('lt', Object.entries(TABS).map(([k, v]) => [k, v, lists[k].length]), ltab)}<div id="pane" class="body"></div>`; $$('[data-lt]').forEach((b) => { b.onclick = () => { ltab = b.dataset.lt; go('lists'); }; }); $('.tabs [aria-pressed=true]').scrollIntoView({ block: 'nearest', inline: 'nearest' }); return dueList(); }
-  const admin = me.role === 'admin', lor = ltab === 'lorries', odd = lists.lorries.filter((l) => l.active && l.off), pairs = !lor && admin ? twins(ltab) : [];
+  const admin = can.lists, lor = ltab === 'lorries', odd = lists.lorries.filter((l) => l.active && l.off), pairs = !lor && admin ? twins(ltab) : [];
   if (!odd.length) lodd = false;
   const add = { lorries: L('Add lorry'), party: L('Add company'), product: L('Add product') }[ltab];
   $('main').innerHTML = `<div class="head"><h1>${L('Lists')}</h1>${admin ? `<button class="btn pri" id="ladd">${svg('plus')}${add}</button>` : ''}</div>
@@ -768,21 +788,23 @@ async function listsPage() {
 const listDone = async (msg) => { closeModal(); toast(msg); await go('lists'); };
 function seeTickets(m, q) { $('#see', m).onclick = () => { closeModal(); filters = { q, status: '', from: dayAgo(89), to: today() }; range = 'x'; go('records'); }; }
 function lorryModal(l, edit) {
-  const admin = me.role === 'admin';
+  const admin = can.lists;
   const form = `<form id="lf">${l ? '' : `<label>${L('Plate number')}<input class="plq" name="plate" required maxlength="20" autocapitalize="characters" autocomplete="off"></label>`}<div class="grid tight"><label>${L('Vehicle')}<select name="vehicle">${Object.entries(VEHICLE).map(([k, v]) => `<option value="${k}" ${l?.vehicle === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label><label>${L('Company')}<input name="party" maxlength="80" list="m-party" value="${esc(l?.party || '')}"></label></div><datalist id="m-party">${lists.party.filter((x) => x.active).map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
     <label>${L('Registered empty weight (kg)')}<input name="tare" type="number" inputmode="decimal" step="any" min="100" max="60000" value="${esc(l?.tare ?? '')}"><small>${L('Leave blank to work it out from the last 5 visits. For a trailer, this is the prime mover only.')}</small></label><label>${L('Load limit (kg)')}<input name="max_gross" type="number" inputmode="decimal" step="any" min="500" max="200000" value="${esc(l?.max_gross ?? '')}"><small>${L('Lorry and load together. Leave blank to use the limit for this vehicle type.')}</small></label><div class="grid tight even">${dateIn('road_tax', L('Road tax until'), l?.road_tax)}${dateIn('inspect', L('PUSPAKOM until'), l?.inspect)}</div><button class="btn pri save">${svg(l ? 'check' : 'plus')}${l ? L('Save details') : L('Add lorry')}</button></form>`;
   const m = modal(l ? l.plate : L('Add lorry'), !l ? form : `<div class="who2">${mini(l.vehicle)}<div><span class="soft">${esc(l.party || L('No company'))}</span><br>${l.usual == null ? L('Usual weight not known yet') : `<b class="num">${kg(Math.round(l.usual))} kg</b> ${l.tare != null ? L('registered empty weight') : L('usual empty weight')}`}</div></div>${dates(l)}
     ${l.off ? `<p class="note wait">${L('The last empty weight was {0} kg, which is {1} kg off. Check for leftover load, a changed body or the wrong plate.', kg(l.history[0].weight), kg(Math.round(Math.abs(l.history[0].weight - l.usual))))}</p>` : ''}
     ${l.history.length ? `<div class="body"><div class="head"><h3>${L('Empty weight each visit')}</h3>${spark(l.history)}</div><ol class="hist">${l.history.map((h) => { const x = l.usual == null ? 0 : Math.round(h.weight - l.usual); return `<li><span>${dm(h.at, { day: 'numeric', month: 'short', year: 'numeric' })}<small>${esc(h.no)}</small></span><span class="num ${Math.abs(x) > lists.limit ? 'amber' : 'soft'}">${x ? (x > 0 ? '+' : '-') + kg(Math.abs(x)) : ''}</span><b class="num">${kg(h.weight)} kg</b></li>`; }).join('')}</ol></div>` : `<p class="soft">${L('No completed visits yet.')}</p>`}
-    ${admin ? `<details ${l.history.length && !edit ? '' : 'open'}><summary>${L('Edit details')}</summary>${form}</details>` : ''}<div class="acts">${admin ? `<button class="btn ${l.visits || !l.active ? '' : 'red'}" id="lx">${svg(!l.active ? 'eye' : l.visits ? 'off' : 'trash')}${!l.active ? L('Show in the list again') : l.visits ? L('Hide') : L('Delete')}</button>` : ''}${l.visits ? `<button class="btn" id="see">${svg('records')}${L('View tickets')}</button>` : ''}</div>`);
+    ${admin ? `<details ${l.history.length && !edit ? '' : 'open'}><summary>${L('Edit details')}</summary>${form}</details>` : ''}${acts([admin && ['lx', !l.active ? 'eye' : l.visits ? 'off' : 'trash', !l.active ? L('Show in the list again') : l.visits ? L('Hide') : L('Delete'), { red: !l.visits && l.active }], l.visits && ['see', 'records', L('View tickets')]])}`);
   if ($('#lf', m)) $('#lf', m).onsubmit = guard(async (e) => { const r = await api('lorry', { id: l?.id, ...values(e.target) }); await listDone(L(l ? 'Details saved' : '{0} added', r.plate)); });
   if ($('#lx', m)) $('#lx', m).onclick = guard(async () => { await api('lorry', { id: l.id, ...(!l.active ? { active: true } : l.visits ? { active: false } : { remove: true }) }); await listDone(L('List updated')); });
   if ($('#see', m)) seeTickets(m, l.plate);
 }
 function nameModal(kind, x, after) {
-  const admin = me.role === 'admin', add = kind === 'party' ? L('Add company') : L('Add product');
-  const m = modal(x ? x.name : add, `${x ? `<p class="soft">${countT(x.tickets)}, ${lastSeen(x.last)}</p>` : ''}${admin ? `<form id="nf"><label>${L('Name')}<input name="name" required minlength="2" maxlength="80" autocomplete="off" value="${esc(x?.name || '')}">${x?.used ? `<small>${L('Old tickets and reports will use the new name too.')}</small>` : ''}</label><p id="near" class="note wait" hidden></p>${kind === 'party' ? `<label>${L('Address')}<input name="address" maxlength="240" autocomplete="off" value="${esc(x?.address || '')}"></label><div class="grid tight"><label>${L('Phone')}<input name="phone" type="tel" maxlength="40" autocomplete="off" value="${esc(x?.phone || '')}"></label><label>Email<input name="email" type="email" maxlength="120" autocomplete="off" value="${esc(x?.email || '')}"></label></div>${taxFields(x || {})}` : `<div class="grid tight even"><label>${L('Usual deduction (%)')}<input name="cut_pct" type="number" inputmode="decimal" step="any" min="0" max="90" value="${esc(x?.cut_pct ?? '')}"></label><label>${L('Reason')}<input name="cut_why" maxlength="80" value="${esc(x?.cut_why || '')}" placeholder="${L('Example: moisture')}"></label></div><p class="soft small">${L('Filled in by itself at weigh out. The operator can still change it.')}</p>`}<button class="btn pri save">${svg(x ? 'check' : 'plus')}${x ? L('Save') : add}</button></form>` : ''}
-    ${x ? `<div class="acts">${admin ? `<button class="btn ${x.used || !x.active ? '' : 'red'}" id="lx">${svg(!x.active ? 'eye' : x.used ? 'off' : 'trash')}${!x.active ? L('Show in the list again') : x.used ? L('Hide') : L('Delete')}</button>` : ''}${x.tickets ? `<button class="btn" id="see">${svg('records')}${L('View tickets')}</button>` : ''}</div>` : ''}`);
+  const admin = can.lists, add = kind === 'party' ? L('Add company') : L('Add product'), co = kind === 'party', put = (k, l, a = '') => `<label>${l}<input name="${k}" autocomplete="off" value="${esc(x?.[k] || '')}" ${a}></label>`;
+  const m = modal(x ? x.name : add, `${admin ? `<form id="nf"><label>${L('Name')}<input name="name" required minlength="2" maxlength="80" autocomplete="off" value="${esc(x?.name || '')}">${x?.used ? `<small>${L('Old tickets and reports will use the new name too.')}</small>` : ''}</label><p id="near" class="note wait" hidden></p>${co ? `${put('address', L('Address'), 'maxlength="240"')}<div class="grid tight">${put('phone', L('Phone'), 'type="tel" maxlength="40" placeholder="012 345 6789"')}${put('email', 'Email', 'type="email" maxlength="120"')}</div>${mods.invoices && can.money ? put('acc_code', L('Account code'), `maxlength="30" placeholder="${L('From your accounting system')}"`) : ''}${taxFields(x || {})}` : `<div class="grid tight even"><label>${L('Usual deduction (%)')}<input name="cut_pct" type="number" inputmode="decimal" step="any" min="0" max="90" value="${esc(x?.cut_pct ?? '')}"></label><label>${L('Reason')}<input name="cut_why" maxlength="80" value="${esc(x?.cut_why || '')}" placeholder="${L('Example: moisture')}"></label></div><p class="soft small">${L('Filled in by itself at weigh out. The operator can still change it.')}</p>`}</form>` : `<div class="facts2">${factOf(L('Tickets'), countT(x.tickets))}${factOf(L('Phone'), esc(x.phone))}${factOf('Email', esc(x.email))}${factOf(L('Address'), esc(x.address), 1)}</div>`}
+    ${x && co && !after ? portalBox(x) : ''}${acts([x && admin && ['lx', !x.active ? 'eye' : x.used ? 'off' : 'trash', !x.active ? L('Show in the list again') : x.used ? L('Hide') : L('Delete'), { red: !x.used && x.active }], x && co && mods.invoices && can.money && ['stm', 'invoices', L('Statement')], x?.tickets && ['see', 'records', L('View tickets')], admin && ['nsave', x ? 'check' : 'plus', x ? L('Save') : add, { pri: 1, form: 'nf' }]])}`, x && `<span class="mt"><h2 class="cut">${esc(x.name)}</h2><small>${countT(x.tickets)}, ${lastSeen(x.last)}</small></span>`);
+  if (x && co) wirePortal(m, x);
+  if ($('#stm', m)) $('#stm', m).onclick = guard(() => statementModal(x.name, 'dispatch'));
   const send = async (v, confirm) => {
     try { await api('name', { kind, id: x?.id, ...v, confirm }); } catch (e) {
       if (e.code !== 'merge') throw e;
@@ -862,14 +884,15 @@ function chartTips(s) {
   });
 }
 async function summaryPage() {
+  if (rtab === 'detail') return detailReport();
   const s = await api(`summary?days=${days}&at=${encodeURIComponent(at)}`);
   if (page !== 'summary') return;
   const sum = (k) => s.days.reduce((a, d) => a + d[k], 0);
-  $('main').innerHTML = `<div class="head"><h1>${L('Summary')}</h1><div class="fbar">${pick('days', [7, 14, 30].map((d) => [d, L('Last {0} days', d)]), days, L('Period'))}${atPick()}</div></div>
+  $('main').innerHTML = `<div class="head"><h1>${L('Reports')}</h1></div>${reportTabs()}<div class="fbar">${pick('days', [7, 14, 30].map((d) => [d, L('Last {0} days', d)]), days, L('Period'))}${atPick()}</div>
     <div class="tiles"><div class="tile t1"><span>${L('Received')}</span><b class="num">${tan(sum('receive'))} t</b><span class="soft small">${L('from suppliers')}</span></div><div class="tile t2"><span>${L('Dispatched')}</span><b class="num">${tan(sum('dispatch'))} t</b><span class="soft small">${L('to customers')}</span></div>
       <div class="tile"><span>${L('Completed tickets')}</span><b class="num">${kg(s.count)}</b><span class="soft small">${L('{0} on site, {1} in the yard', s.inside, s.yard)}</span></div><div class="tile"><span>${L('Average time')}</span><b class="num">${s.minutes == null ? '–' : s.minutes < 60 ? s.minutes + ' min' : L('{0}h {1}m', Math.floor(s.minutes / 60), s.minutes % 60)}</b><span class="soft small">${L('from in to out')}</span></div></div>
     ${dayChart(s, days)}`;
-  onPick('days', (v) => { days = +v; go('summary'); }); onAt();
+  wireReport(); onPick('days', (v) => { days = +v; go('summary'); }); onAt();
   chartTips(s);
 }
 
@@ -880,7 +903,7 @@ const dayAgo = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return
 async function recordsPage() {
   filters ||= { q: '', status: '' };
   if (range !== 'x') { filters.from = dayAgo(range); filters.to = today(); }
-  $('main').innerHTML = `<div class="head"><h1>${L('Records')}</h1><div class="acts"><a class="btn" id="rpdf" target="_blank" rel="noopener">${svg('file')}${L('PDF report')}</a><a class="btn" id="csv" download>${svg('download')}${L('Download CSV')}</a></div></div><section class="card body">
+  $('main').innerHTML = `<div class="head"><h1>${L('Records')}</h1>${dlMenu([['Excel', 'sheet', '', 1], ['CSV', 'sheet', '', 1], [L('PDF report'), 'file', '']])}</div><section class="card body">
     <form class="filters"><label class="q">${L('Search')}<input name="q" type="search" placeholder="${L('Plate, container, company, DO')}" value="${esc(filters.q)}"></label><label>${L('Period')}${pick('range', PERIODS(), range, L('Period'))}</label><label ${range === 'x' ? '' : 'hidden'}>${L('From')}<input name="from" type="date" required value="${filters.from}"></label><label ${range === 'x' ? '' : 'hidden'}>${L('To')}<input name="to" type="date" required value="${filters.to}"></label>
     <label>Status<select name="status"><option value="">${L('All')}</option>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${filters.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>${scales.length > 1 ? `<label class="wide">${L('Weighbridge')}${atPick()}</label>` : ''}</form>
     <p class="soft" id="total"></p><table class="rec"><thead><tr><th>${L('Plate')}</th><th>${L('Ticket')}</th><th>${L('Company and product')}</th><th>${L('In')}</th><th>${L('Out')}</th><th class="n">${L('Weight in')}</th><th class="n">${L('Weight out')}</th><th class="n">Net</th><th>Status</th></tr></thead><tbody></tbody></table><button class="btn" id="more" hidden>${svg('plus')}${L('Show more')}</button></section>`;
@@ -889,8 +912,7 @@ async function recordsPage() {
     const my = ++seq;
     if (!more) offset = 0;
     const qs = new URLSearchParams({ ...filters, at });
-    $('#rpdf').href = `/api/pdf-report?${new URLSearchParams({ from: filters.from, to: filters.to, at, lang })}`;
-    $('#csv').href = '/api/export?' + qs + '&lang=' + lang;
+    const dl = $$('.down a'), csv = '/api/export?' + qs + '&lang=' + lang; dl[0].href = csv + '&format=xlsx'; dl[1].href = csv; dl[2].href = `/api/pdf-report?${new URLSearchParams({ from: filters.from, to: filters.to, at, lang })}`;
     const r = await api(`tickets?${qs}&offset=${offset}`);
     if (my !== seq || page !== 'records') return;
     $('#total').textContent = `${N(r.total, '1 ticket', '{0} tickets')}. ${L('Received {0} kg, dispatched {1} kg.', kg(r.received), kg(r.dispatched))}`;
@@ -908,26 +930,44 @@ async function recordsPage() {
   $('#more').onclick = guard(() => load(true));
   await load();
 }
+// Berat tiket: hasil di kiri, kiraannya di kanan.
+function weightBox(t) {
+  const line = (k, v, c = '') => `<div class="${c}"><span>${k}</span><b class="num">${v}</b></div>`, big = (k, v, sub = '') => `<div class="wb"><small>${k}</small><b class="num">${v}<i>kg</i></b>${sub && `<span>${sub}</span>`}</div>`;
+  if (t.vehicle === 'container') {
+    const got = t.boxes.filter((b) => b.net != null), net = Math.round(got.reduce((a, b) => a + b.net, 0) * 1000) / 1000;
+    return `<section class="wsum ${got.length ? '' : 'plain'}">${got.length ? big(got.length > 1 ? L('Goods in {0} containers', got.length) : L('Net weight'), kg(net)) : big(L('Last weighing'), kg(t.weighings.at(-1)?.weight), t.boxes.length ? L('Goods weight not known yet') : '')}<div class="wl">${t.truck === undefined ? '' : t.truck != null || t.rig == null ? line(L('Empty prime mover'), t.truck == null ? L('not known yet') : kg(t.truck)) : line(L('Prime mover + chassis'), kg(t.rig))}</div></section>${unitCards(t)}`;
+  }
+  if (t.net == null) return `<section class="wsum plain">${big(L('Weighed in'), kg(t.in_weight), t.status === 'open' ? L('Waiting for weigh out') : '')}</section>`;
+  return `<section class="wsum ${t.type === 'dispatch' ? 'go' : ''}">${big(L('Net weight'), kg(t.net))}<div class="wl">${line(L('Gross'), kg(t.gross))}${line(L('Tare'), '−' + kg(t.tare))}${t.cut ? line(L('Deduction'), '−' + kg(t.cut)) : ''}</div></section>`;
+}
+const unitCards = (t) => (t.boxes.length ? `<div class="ucards">${t.boxes.map((b) => { const p = [b.empty_w != null && [L('Empty'), kg(b.empty_w)], b.full_w != null && [L('Loaded'), kg(b.full_w)], b.cut && [L('Deduction'), '−' + kg(b.cut)], b.joint != null && b.empty_w == null && b.full_w == null && [jointText(b), kg(b.joint)]].filter(Boolean); return `<div class="ucard"><span class="ui"><img src="${b.kind === 'trailer' ? 'trel' : 'box1'}.webp" alt=""></span><span class="mid"><b class="cut">${esc(b.number)}</b><small>${[STATE[b.state], esc(b.product)].filter(Boolean).join(', ')}</small></span>${b.net != null ? `<b class="num un">${kg(b.net)} kg</b>` : `<span class="tag">${KIND[b.kind]}</span>`}<span class="up num">${p.map(([k, v]) => `<span>${k} <b>${v}</b></span>`).join('') || `<span>${L('No weight yet')}</span>`}</span></div>`; }).join('')}</div>` : '');
+// Garis masa: setiap timbangan satu langkah, dengan masa, tempat dan orangnya dalam satu baris.
+function timeline(t) {
+  const src = (s) => (s === 'manual' || s === 'sim' ? `<span class="tag wait">${SOURCE[s]}</span>` : s === 'tare' ? `<span class="tag info">${SOURCE[s]}</span>` : ''), many = scales.length > 1;
+  const step = (i, tone, name, w, s, sub) => `<li class="${tone}"><i>${svg(i)}</i><span class="mid"><b>${name}</b><small>${sub}</small></span><span class="r">${w == null ? '' : `<b class="num">${kg(w)} kg</b>`}${src(s)}</span></li>`, who = (at, by, sc) => [when(at), many && sc, by].filter(Boolean).map((x) => esc(x)).join(', ');
+  const list = t.vehicle === 'container' && t.weighings.length ? [...t.weighings.map((w, i) => step('weigh', 'in', L('Weighing {0}', i + 1), w.weight, w.source, `${who(w.at, w.by)}<br>${esc(loadText(t, w))}`)), t.out_at && step('exit', 'out', L('Lorry left'), null, '', when(t.out_at))]
+    : [step('left2', 'in', L('Weighed in'), t.in_weight, t.in_source, t.in_source === 'tare' ? L('Not weighed this time. Recorded {0}.', dm(t.tare_at, { dateStyle: 'medium' })) : who(t.in_at, t.in_by, t.in_scale_name)), t.out_at && step('exit', 'out', L('Weighed out'), t.out_weight, t.out_source, t.out_source === 'tare' ? L('Not weighed this time. Recorded {0}.', dm(t.tare_at, { dateStyle: 'medium' })) : who(t.out_at, t.out_by, t.out_scale_name))];
+  const mins = t.out_at ? Math.round((t.out_at - t.in_at) / 6e4) : 0;
+  return `<section class="sect"><div class="head"><h3>${L('Weighings')}</h3>${mins > 0 ? `<small>${L('{0} on site', mins < 60 ? `${mins} min` : L('{0}h {1}m', Math.floor(mins / 60), mins % 60))}</small>` : ''}</div><ol class="tl">${list.filter(Boolean).join('')}</ol></section>`;
+}
+function driverFact(t) { // berat pemandu ditunjukkan sekali sahaja, bersama namanya
+  const w = [t.in_dw, t.out_dw, ...(t.weighings || []).map((x) => x.dw)].filter((x) => x > 0), n = [...new Set([t.driver, t.out_driver])].filter(Boolean).join(', ');
+  return n && `${esc(n)}${w.length && t.driver_known ? ` <small class="nb">${L('{0} kg, taken off', kg(Math.max(...w)))}</small>` : ''}`;
+}
 async function showTicket(id) {
-  const t = await api('ticket?id=' + id);
-  const src = (s) => (s === 'manual' || s === 'sim' ? ` <span class="tag wait">${SOURCE[s]}</span>` : s === 'tare' ? ` <span class="tag info">${SOURCE[s]}</span>` : '');
-  const known = (s, x) => (s === 'tare' ? L('Not weighed this time. Recorded {0}.', dm(t.tare_at, { dateStyle: 'medium' })) : x);
-  const d = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
-  const c = t.vehicle === 'container', drvLine = (n, w) => (n || w === 0 ? `<br>${esc(drvText(n, w))}` : '');
-  const m = modal(t.ticket_no, `<div class="head"><span class="plate" style="font-size:1.35rem">${esc(t.plate)}</span><span class="tags">${t.edits.length ? '<span class="tag wait">' + L('Corrected') + '</span>' : ''}${tag(t.status)}</span></div>
-    ${c ? resultRows(t) : ''}${c ? '' : calcBox(t)}${t.over_by ? `<p class="note err">${L('{0} kg over the load limit', kg(t.over_by))}</p>` : ''}${t.driver_known && t.status !== 'open' ? `<p class="soft small">${L(c ? 'The prime mover weight excludes the driver.' : 'Gross and tare exclude the driver.')}</p>` : t.driver_gap ? GAP : ''}
-    <dl>${d(L('Vehicle'), VEHICLE[t.vehicle])}${c ? '' : d(L('Purpose'), TYPE[t.type])}${d(L('Company'), esc(t.party))}${d(L('Product'), esc(t.product))}${d(L('Driver'), esc([...new Set([t.driver, t.out_driver])].filter(Boolean).join(', ')))}${d(L('Deduction'), t.cut && esc(cutText(t)))}${orderLines(t, d)}${d(L('Notes'), esc(t.remarks))}
-    ${c ? t.weighings.map((w, i) => d(L('Weighing {0}', i + 1), `<b class="num">${kg(w.weight)} kg</b>${src(w.source)}<br><span class="soft small">${esc(loadText(t, w))}${drvLine(w.driver, w.dw)}<br>${when(w.at)}, ${esc(w.by)}</span>`)).join('') + d(L('Out'), t.out_at && when(t.out_at)) : ''}
-    ${c ? '' : d(L('In'), `<b class="num">${kg(t.in_weight)} kg</b>${src(t.in_source)}<br><span class="soft small">${known(t.in_source, `${when(t.in_at)}, ${esc(t.in_by)}${t.in_scale_name ? '<br>' + esc(t.in_scale_name) : ''}${drvLine(t.driver, t.in_dw)}`)}</span>`)}
-    ${!c && t.out_at ? d(L('Out'), `<b class="num">${kg(t.out_weight)} kg</b>${src(t.out_source)}<br><span class="soft small">${known(t.out_source, `${when(t.out_at)}, ${esc(t.out_by)}${t.out_scale_name ? '<br>' + esc(t.out_scale_name) : ''}${drvLine(t.out_driver ?? t.driver, t.out_dw)}`)}</span>`) : ''}${d(L('Void reason'), esc(t.void_reason))}</dl>${gallery(t)}
-    ${t.edits.length ? `<details><summary>${N(t.edits.length, '1 correction', '{0} corrections')}</summary><ol class="hist edits">${t.edits.map((x) => `<li><span>${changeRows(x.changes)}<small>${when(x.at)}, ${esc(x.by)}${x.reason ? `. ${esc(x.reason)}` : ''}</small></span></li>`).join('')}</ol></details>` : ''}
-    <div class="acts">${t.status === 'open' || (me.role === 'admin' && t.status === 'closed') ? '<button class="btn" id="fix">' + svg('fix') + L('Correct details') + '</button>' : ''}${me.role === 'admin' && t.status !== 'void' ? '<button class="btn red" id="void">' + svg('ban') + L('Void ticket') + '</button>' : ''}${c && t.status === 'open' && me.role === 'admin' && t.weighings.length > 1 ? '<button class="btn" id="undo">' + svg('undo') + L('Undo last weighing') + '</button>' : ''}${canCut(t) ? `<button class="btn" id="cut">${svg('less')}${L('Deduction')}</button>` : ''}<button class="btn" id="send">${svg('send')}${L('Send')}</button><button class="btn pri" id="print">${svg('print')}${L('Print slip')}</button></div>`);
-  $('#send', m).onclick = () => sendSlip(t); photoClicks(m, t); if ($('#cut', m)) $('#cut', m).onclick = () => deductTicket(t);
+  const t = await api('ticket?id=' + id), c = t.vehicle === 'container', f = factOf;
+  const facts2 = f(L('Company'), esc(t.party)) + f(L('Product'), esc(t.product)) + (c ? '' : f(L('Purpose'), TYPE[t.type])) + f(L('Driver'), driverFact(t)) + orderLines(t, f) + f(L('Deduction'), t.cut && esc(cutText(t))) + f(L('Notes'), esc(t.remarks), 1) + f(L('Void reason'), esc(t.void_reason), 1);
+  const m = modal(t.ticket_no, `${weightBox(t)}${t.over_by ? `<p class="note err">${L('{0} kg over the load limit', kg(t.over_by))}</p>` : ''}${t.driver_gap && !(t.driver_known && t.status !== 'open') ? GAP : ''}
+    ${facts2 ? `<div class="facts2">${facts2}</div>` : ''}${timeline(t)}${gallery(t)}
+    ${t.edits.length ? `<details class="sect"><summary>${N(t.edits.length, '1 correction', '{0} corrections')}</summary><ol class="hist edits">${t.edits.map((x) => `<li><span>${changeRows(x.changes)}<small>${when(x.at)}, ${esc(x.by)}${x.reason ? `. ${esc(x.reason)}` : ''}</small></span></li>`).join('')}</ol></details>` : ''}
+    ${acts([(t.status === 'open' ? can.weigh : can.fix && t.status === 'closed') && ['fix', 'fix', L('Correct details')], canCut(t) && ['cut', 'less', L('Deduction')], c && t.status === 'open' && can.fix && t.weighings.length > 1 && ['undo', 'undo', L('Undo last weighing')], can.fix && t.status !== 'void' && ['void', 'ban', L('Void ticket'), { red: 1 }], (can.weigh || can.money) && ['send', 'send', L('Send'), { show: 1 }], ['print', 'print', L('Print slip'), { pri: 1 }]])}`,
+  `<span class="mt"><h2 class="plate">${esc(t.plate)}</h2><small>${esc(t.ticket_no)}, ${VEHICLE[t.vehicle]}</small></span>${tag(t.status)}`);
+  if ($('#send', m)) $('#send', m).onclick = () => sendSlip(t); photoClicks(m, t); if ($('#cut', m)) $('#cut', m).onclick = () => deductTicket(t);
   if ($('#undo', m)) $('#undo', m).onclick = guard(async () => { await api('undo-weighing', { id }); toast(L('Last weighing undone')); go(page); await showTicket(id); });
   $('#print', m).onclick = () => printSlip(t);
   if ($('#fix', m)) $('#fix', m).onclick = guard(async () => { if (!lists.party.length) await loadLists(true); editTicket(t); });
   if ($('#void', m)) $('#void', m).onclick = () => {
-    const v = modal(L('Void {0}', t.ticket_no), '<p>' + L("The ticket stays in the records as voided and isn't counted in totals.") + '</p><form><label>' + L('Reason') + '<input name="reason" minlength="5" maxlength="200" required></label><button class="btn red save">' + L('Void ticket') + '</button></form>');
+    const v = modal(L('Void {0}', t.ticket_no), '<p>' + L("The ticket stays in the records as voided and isn't counted in totals.") + '</p><form><label>' + L('Reason') + '<input name="reason" minlength="5" maxlength="200" required></label><button class="btn red save">' + svg('ban') + L('Void ticket') + '</button></form>');
     $('form', v).onsubmit = guard(async (e) => { await api('void', { id, ...values(e.target) }); closeModal(); toast(L('Ticket voided')); go(page); });
   };
 }
@@ -962,8 +1002,8 @@ function logText(r) {
     party: () => named(L('Companies')), product: () => named(L('Products')),
     driver: () => [d.weight != null ? L('Driver weighed: {0}', d.name || '') : L('Driver updated: {0}', d.name || ''), d.weight != null ? `${kg(d.weight)} kg` : '', d.active === false ? L('Inactive') : ''],
     box: () => [L('Yard unit updated: {0}', d.box), d.removed || (d.empty != null ? `${L('Empty weight')} ${kg(d.empty)} kg` : STATE[d.state])],
-    config: () => [L('Settings changed')], login: () => [L('Logged in')], user_add: () => [L('User added: {0}', d.username), d.role],
-    user_update: () => [L('User updated: {0}', d.name || ''), d.password ? L('Password changed') : '', d.active === false ? L('Inactive') : d.active ? L('Active') : ''],
+    config: () => [L('Settings changed')], login: () => [L('Logged in')], user_add: () => [L('User added: {0}', d.username), ROLE[d.role]?.[0]],
+    user_update: () => [L('User updated: {0}', d.name || ''), ROLE[d.role]?.[0], d.password ? L('Password changed') : '', d.active === false ? L('Inactive') : d.active ? L('Active') : ''],
     ...moreLog(d, listed),
   }[r.action]?.() || [r.action];
   return { title, more: [...more, r.ticket_no].filter(Boolean).join(', '), rows: changeRows(d.changes || (r.action === 'deduct' ? { cut: d.cut, net: d.net } : null)) };
@@ -974,7 +1014,7 @@ async function historyTab() {
   $('#pane').innerHTML = `<section class="card body">
     <form class="filters"><label class="q">${L('Search')}<input name="q" type="search" placeholder="${L('Person, plate, ticket or name')}" value="${esc(hf.q)}"></label><label>${L('Period')}${pick('hrange', PERIODS(), hrange, L('Period'))}</label><label ${hrange === 'x' ? '' : 'hidden'}>${L('From')}<input name="from" type="date" required value="${hf.from}"></label><label ${hrange === 'x' ? '' : 'hidden'}>${L('To')}<input name="to" type="date" required value="${hf.to}"></label>
     <label>${L('Type')}<select name="group"><option value="">${L('All')}</option>${Object.entries(HGROUP).map(([k, v]) => `<option value="${k}" ${hf.group === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></form><p class="soft" id="htotal"></p><div id="log"></div><button class="btn" id="hmore" hidden>${svg('plus')}${L('Show more')}</button></section>`;
-  const group = (a) => ({ weigh_in: 'weigh', weigh_once: 'weigh', deduct: 'fix', payment: 'office', weigh_out: 'weigh', weigh_container: 'weigh', finish: 'weigh', ticket_edit: 'fix', void: 'fix', undo_weighing: 'fix', config: 'admin', user_add: 'admin', user_update: 'admin', login: 'admin', scale: 'admin', site: 'admin', photos: 'admin', einvoice: 'admin', barrier: 'admin', api_key: 'admin', price: 'office', invoice: 'office', send: 'office' }[a] || 'lists');
+  const group = (a) => ({ weigh_in: 'weigh', weigh_once: 'weigh', deduct: 'fix', payment: 'office', weigh_out: 'weigh', weigh_container: 'weigh', finish: 'weigh', ticket_edit: 'fix', void: 'fix', undo_weighing: 'fix', config: 'admin', user_add: 'admin', user_update: 'admin', login: 'admin', scale: 'admin', site: 'admin', photos: 'admin', einvoice: 'admin', barrier: 'admin', api_key: 'admin', price: 'office', invoice: 'office', send: 'office', portal: 'office', export: 'office' }[a] || 'lists');
   let offset = 0, seq = 0, day = '';
   const load = async (more) => {
     const my = ++seq; if (!more) { offset = 0; day = ''; }
@@ -1015,7 +1055,7 @@ const NUM = 'type="number" required step="any"';
 async function signalTab(c, protocols, all) {
   const sel = (k, label, opts) => `<label>${label}<select name="${k}">${opts.map(([v, t]) => `<option value="${v}" ${String(c[k]) === String(v) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
   let source = c.source === 'sim' ? 'sim' : 'serial';
-  $('#pane').innerHTML = `${scaleHead(all)}<div class="two"><form id="cfg" style="gap:20px"><section class="card body"><h2>${L('Connection')}</h2>
+  $('#pane').innerHTML = `${scaleHead(all)}<div class="two" data-part="main"><form id="cfg" style="gap:20px"><section class="card body"><h2>${L('Connection')}</h2>
       <div class="grid tight"><button type="button" class="opt" data-s="serial"><span>${L('Real indicator')}<small>${L('Serial or USB cable')}</small></span></button><button type="button" class="opt" data-s="sim"><span>Simulator<small>${L('For training and testing')}</small></span></button></div>
       <div class="body" id="ser"><label>${L('Serial port')}<input name="serialPath" list="ports" value="${esc(c.serialPath)}" placeholder="COM3"><small id="porthint">${L('Looking for ports…')}</small></label><datalist id="ports"></datalist>
         <button type="button" class="btn" id="auto">${svg('find')}${L('Detect settings automatically')}</button><div id="found" aria-live="polite"></div>
@@ -1063,20 +1103,4 @@ async function signalTab(c, protocols, all) {
     $('#fmt').textContent = b ? `Format: ${TR(b.label)}` : r.text ? L('Format not recognised yet. Check the baud rate and parity.') : L('Waiting for data from the indicator.');
   };
   diag(); pageTimer = setInterval(diag, 1000);
-}
-async function usersTab() {
-  const users = await api('users');
-  if (!$('#pane')) return;
-  $('#pane').innerHTML = `<section class="card body" style="max-width:720px"><div class="head"><h2>${L('Users')}</h2><button class="btn pri" id="add">${svg('plus')}${L('Add user')}</button></div><div>${users.map((u) => `<div style="padding:13px 0;border-top:1px solid var(--line);display:flex;gap:12px;align-items:center"><span class="ava">${esc(u.name[0].toUpperCase())}</span><span style="flex:1;min-width:0;overflow-wrap:anywhere"><b>${esc(u.name)}</b> ${u.active ? '' : '<span class="tag">' + L('Inactive') + '</span>'}<br><span class="soft small">${esc(u.username)}, ${u.role}</span></span><button class="btn" data-u="${u.id}">${svg('fix')}${L('Manage')}</button></div>`).join('')}</div></section>`;
-  $('#add').onclick = () => {
-    const m = modal(L('Add user'), '<form><label>' + L('Name') + '<input name="name" required></label><label>Username<input name="username" required autocapitalize="none" autocomplete="off"></label><label>Password<input name="password" type="password" minlength="8" required autocomplete="new-password"><small>' + L('At least 8 characters') + '</small></label><label>' + L('Role') + '<select name="role"><option value="operator">' + L('Operator: weigh and view records') + '</option><option value="admin">' + L('Admin: full access') + '</option></select></label><button class="btn pri save">' + L('Add user') + '</button></form>');
-    $('form', m).onsubmit = guard(async (e) => { await api('users', values(e.target)); closeModal(); toast(L('User added')); go('settings'); });
-  };
-  $$('[data-u]').forEach((b) => { b.onclick = () => {
-    const u = users.find((x) => x.id === +b.dataset.u);
-    const m = modal(u.name, `<form><label>${L('New password')}<input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button class="btn pri save">${svg('key')}${L('Change password')}</button></form>${u.id === me.id ? '' : `<button class="btn ${u.active ? 'red' : ''}" id="act">${u.active ? L('Deactivate account') : L('Activate account')}</button>`}`);
-    const send = async (x, msg) => { await api('users/update', { id: u.id, ...x }); closeModal(); toast(msg); go('settings'); };
-    $('form', m).onsubmit = guard((e) => send(values(e.target), L('Password changed')));
-    if ($('#act', m)) $('#act', m).onclick = guard(() => send({ active: !u.active }, u.active ? L('Account deactivated') : L('Account activated')));
-  }; });
 }
