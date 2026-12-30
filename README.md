@@ -198,8 +198,9 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 
 Press **Export** on the **Invoices** page, choose the system and the period, and enter the account codes once. SQL Account and AutoCount get an Excel file, Xero and QuickBooks a CSV, and there is a plain Excel file for anything else. Each load is one line, and the lines add up to the invoice to the sen.
 
-- The column names follow each system's import file, but have not been checked against every version. The first time, compare them on the import screen and try one invoice.
-- QuickBooks Online does not take credit notes from a file. DockNet says how many to enter by hand.
+- The first time, compare the columns on the import screen and try one invoice. The QuickBooks invoice columns match Intuit's own sample. The others have not been checked against an official template.
+- SQL Account: open the file in its [Excel import program](https://docs.sql.com.my/sqlacc/miscellaneous/acc-xls-mdb-import), one sheet at a time, and match the columns by dragging them. SQL Account charges for files of more than 100 rows.
+- QuickBooks Online takes up to 100 invoices and 1,000 rows in one file, and no credit notes. DockNet warns you when a file is too big, and says how many notes to enter by hand. Turn on custom transaction numbers first, or it replaces your invoice numbers.
 
 ### WhatsApp by itself
 

@@ -17,11 +17,11 @@ const NOTE = { cn: 'Credit note', rn: 'Refund note', dn: 'Debit note' };
 const C = (label, kind) => ({ label, kind });
 
 const FORMATS = {
-  // Lajur import Excel SQL Account: satu helaian bagi setiap jenis dokumen.
+  // Lajur import Excel SQL Account: satu helaian bagi setiap jenis dokumen. SQL Account mahu nama helaian tanpa ruang.
   sql(docs, c, sale) {
     const cols = [C('DocNo'), C('DocDate'), C('Code'), C('CompanyName'), C('Description_HDR'), C('SEQ', 'num'), C('ACCOUNT'), C('Description_DTL'), C('Qty', 'num'), C('UOM'), C('UnitPrice', 'num'), C('Tax'), C('TaxInclusive', 'num'), C('TaxAmt', 'money'), C('Amount', 'money')];
     const rows = (list) => flat(list, (v, l, i) => [v.no, dmy(v.at), v.code, v.party, v.ref_no ? `${NOTE[v.doc] || ''} ${v.ref_no}`.trim() : sale ? 'Sales' : 'Purchase', i + 1, sale ? c.accSales : c.accPurchase, l.text, l.qty, l.uom, l.price, v.tax ? c.accTax : '', 0, l.tax, l.amount]);
-    return [[sale ? 'Sales Invoice' : 'Purchase Invoice', (v) => !v.doc], [sale ? 'Sales Debit Note' : 'Purchase Debit Note', (v) => v.doc === 'dn'], [sale ? 'Sales Credit Note' : 'Purchase Returned', isCredit]].map(([name, pick]) => ({ name, cols, rows: rows(docs.filter(pick)) })).filter((s, i) => !i || s.rows.length);
+    return [[sale ? 'Sales Invoice' : 'Purchase Invoice', (v) => !v.doc], [sale ? 'Sales Debit Note' : 'Purchase Debit Note', (v) => v.doc === 'dn'], [sale ? 'Sales Credit Note' : 'Purchase Returned', isCredit]].map(([name, pick]) => ({ name: name.replace(/ /g, ''), cols, rows: rows(docs.filter(pick)) })).filter((s, i) => !i || s.rows.length);
   },
   // Import A/R atau A/P Invoice, Debit Note dan Credit Note dalam AutoCount.
   autocount(docs, c, sale) {
@@ -53,6 +53,8 @@ const toCsv = ({ cols, rows }) => '\ufeff' + [cols.map((c) => c.label), ...rows]
 function check(store, c, f) {
   const docs = collect(store, f), sale = f.type === 'dispatch', by = (fn) => docs.filter(fn).length, sheets = docs.length ? FORMATS[f.app](docs, c, sale) : [];
   return { count: docs.length, invoices: by((v) => !v.doc), notes: by((v) => v.doc), total: r2(docs.reduce((a, v) => a + (isCredit(v) ? -v.total : v.total), 0)), left: sheets[0]?.left || 0,
+    // Had satu fail QuickBooks Online: 100 invois dan 1,000 baris.
+    big: f.app === 'quickbooks' && (docs.length - (sheets[0]?.left || 0) > 100 || (sheets[0]?.rows.length || 0) > 1000),
     no_code: ['sql', 'autocount'].includes(f.app) ? [...new Set(docs.filter((v) => !v.code).map((v) => v.party))] : [], no_account: !(sale ? c.accSales : c.accPurchase), no_tax: docs.some((v) => v.tax) && !c.accTax };
 }
 const build = (store, c, f) => FORMATS[f.app](collect(store, f), c, f.type === 'dispatch');

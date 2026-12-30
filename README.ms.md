@@ -165,8 +165,9 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 
 Tekan **Eksport** di halaman **Invois**, pilih sistem dan tempoh, dan isi kod akaun sekali sahaja. SQL Account dan AutoCount mendapat fail Excel, Xero dan QuickBooks mendapat CSV, dan ada fail Excel biasa untuk sistem lain. Setiap muatan ialah satu baris, dan jumlahnya sama dengan invois hingga ke sen.
 
-- Nama lajur mengikut fail import setiap sistem, tetapi belum disemak dengan setiap versi. Kali pertama, bandingkan pada skrin import dan cuba dengan satu invois.
-- QuickBooks Online tidak menerima nota kredit daripada fail. DockNet memberitahu berapa yang perlu dimasukkan sendiri.
+- Kali pertama, bandingkan lajur pada skrin import dan cuba dengan satu invois. Lajur invois QuickBooks sama dengan contoh rasmi Intuit. Yang lain belum disemak dengan templat rasmi.
+- SQL Account: buka fail dalam [program import Excel](https://docs.sql.com.my/sqlacc/miscellaneous/acc-xls-mdb-import) miliknya, satu helaian pada satu masa, dan padankan lajur dengan menariknya. SQL Account mengenakan bayaran untuk fail yang melebihi 100 baris.
+- QuickBooks Online menerima sehingga 100 invois dan 1,000 baris dalam satu fail, dan tidak menerima nota kredit. DockNet memberi amaran jika fail terlalu besar, dan memberitahu berapa nota yang perlu dimasukkan sendiri. Hidupkan custom transaction numbers dahulu, jika tidak nombor invois anda akan diganti.
 
 ### WhatsApp automatik
 
