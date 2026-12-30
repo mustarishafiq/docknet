@@ -11,7 +11,7 @@ const DEFAULTS = {
   source: 'sim', serialPath: 'COM1', baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1,
   tcpHost: '192.168.1.100', tcpPort: 4001,
   protocol: 'ascii', pattern: '([+-]?\\s*\\d+)', pollCommand: '', pollMs: 500,
-  stableMs: 3000, tolerance: 10, minWeight: 500, capacity: 80000, staleMs: 2000, tareLimit: 300,
+  stableMs: 3000, tolerance: 10, minWeight: 500, capacity: 80000, staleMs: 2000, tareLimit: 300, tareDays: 30, expDays: 30, // 0 = timbang sekali dimatikan
   limitLori: 0, limitTank: 0, limitContainer: 0, overAdmin: false, doLimit: 1, // 0 = tiada had
   modQueue: true, modOrders: true, modInvoices: true, slotMinutes: 30, slotMax: 4, slotFrom: '08:00', slotTo: '17:00',
   regNo: '', phone: '', email: '', bank: '', currency: 'RM', taxName: '', taxRate: 0, dueDays: 30,
@@ -23,7 +23,7 @@ const DEFAULTS = {
 };
 // Kata laluan dan token: disimpan di server sahaja. Tidak dihantar ke browser dan tidak ditulis dalam sejarah.
 const SECRETS = ['plateToken', 'smtpPass', 'hookSecret', 'cloudPass', 'backupPass', 'hubKey', 'miSecret'];
-const RULES = { withSim: true, tareLimit: DEFAULTS.tareLimit, limits: {}, overAdmin: false, slotMinutes: 30, slotMax: 4, hook: '', mailSlips: false };
+const RULES = { withSim: true, tareLimit: DEFAULTS.tareLimit, tareDays: DEFAULTS.tareDays, expDays: DEFAULTS.expDays, limits: {}, overAdmin: false, slotMinutes: 30, slotMax: 4, hook: '', mailSlips: false };
 
 const NO_SIM = "AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'";
 const pad = (n, w = 2) => String(n).padStart(w, '0');
@@ -146,7 +146,7 @@ class Store {
     if (!d) throw new AppError(404, 'not_found', 'Driver not found');
     return d;
   }
-  saveDriver({ id, name, party, active, weight, confirm }, user) {
+  saveDriver({ id, name, party, active, weight, licence, confirm }, user) {
     return this.tx(() => {
       const old = id ? this.driver(id) : null;
       if (party) party = this.known('party', party);
@@ -156,12 +156,13 @@ class Store {
         if (old) this.run('UPDATE drivers SET name=?,party=? WHERE id=?', name, party, id);
         else id = Number(this.run('INSERT INTO drivers (name,party) VALUES (?,?)', name, party).lastInsertRowid);
       }
+      if (licence !== undefined) this.run('UPDATE drivers SET licence=? WHERE id=?', licence, id);
       if (active != null) this.run('UPDATE drivers SET active=? WHERE id=?', active ? 1 : 0, id);
       if (weight != null) {
         if (old?.weight != null && Math.abs(old.weight - weight) > 8 && !confirm) throw new AppError(409, 'jump', `Weight for ${old.name} changed from ${old.weight} kg to ${weight} kg.`);
         this.run('INSERT INTO driver_weights (driver_id,weight,at,by) VALUES (?,?,?,?)', id, weight, Date.now(), user.name);
       }
-      this.audit(user.username, 'driver', null, { id, name, party, active, weight });
+      this.audit(user.username, 'driver', null, { id, name, party, active, weight, ...(licence !== undefined && licence !== (old?.licence ?? null) ? { changes: { licence: [old?.licence ?? null, licence] } } : {}) });
       return this.driver(id);
     });
   }
@@ -216,6 +217,7 @@ class Store {
       const odd = t.type === 'receive' && diff > 0 && this.tareWarning(t.plate, t.vehicle, tare); // sebelum tiket ini sendiri masuk dalam purata
       this.run(`UPDATE tickets SET status='closed',out_weight=?,out_at=?,out_by=?,out_source=?,out_raw=?,gross=?,tare=?,net=?,do_no=?,remarks=?,out_driver=?,out_dw=?,out_scale=?,do_weight=? WHERE id=?`,
         w.value, Date.now(), user.name, w.source, w.raw ?? null, gross, tare, Math.round((gross - tare) * 1000) / 1000, f.do_no || t.do_no, f.remarks || t.remarks, driver, dw, w.scale ?? 1, f.do_weight ?? t.do_weight, id);
+      if (diff > 0) this.setCut('tickets', id, r3(gross - tare), f.cut || this.productCut(t.product));
       this.warn([this.overload(id, w.value, user, true), diff <= 0 && ['direction', t.type === 'receive'
         ? 'A delivery lorry should be lighter on the way out, but the weight out is the same or higher.'
         : 'A collection lorry should be heavier on the way out, but the weight out is the same or lower.'],
@@ -331,9 +333,10 @@ class Store {
     const joint = (last.state === 'empty' ? empty : full) == null && mates.length === 2 && mates.some((u) => this.get('SELECT kind FROM boxes WHERE id=?', u.box).kind === 'trailer') ? s.sum(mates) : null;
     empty = b.empty_manual ?? empty;
     const net = b.empty_manual == null && goods != null ? goods : empty != null && full != null ? Math.round((full - empty) * 1000) / 1000 : goods;
+    const cut = net == null ? null : this.cutOf(net, b);
     const outTicket = status === 'out' && !b.removed ? last.ticket_id : null;
-    this.run('UPDATE boxes SET status=?,state=?,type=?,in_ticket=?,in_at=?,out_ticket=?,out_at=?,empty_w=?,full_w=?,net=?,joint=?,joint_state=?,sim=? WHERE id=?',
-      status, state, type, first.ticket_id, first.at, outTicket, status === 'out' ? (outTicket ? last.out_at : b.out_at) : null, empty, full, net, joint, joint == null ? null : last.state, ws.some((w) => w.source === 'sim') ? 1 : 0, id);
+    this.run('UPDATE boxes SET status=?,state=?,type=?,in_ticket=?,in_at=?,out_ticket=?,out_at=?,empty_w=?,full_w=?,net=?,joint=?,joint_state=?,sim=?,cut=? WHERE id=?',
+      status, state, type, first.ticket_id, first.at, outTicket, status === 'out' ? (outTicket ? last.out_at : b.out_at) : null, empty, full, net == null ? null : r3(net - (cut || 0)), joint, joint == null ? null : last.state, ws.some((w) => w.source === 'sim') ? 1 : 0, cut, id);
     if (outTicket) this.run('UPDATE tickets SET net=(SELECT SUM(net) FROM boxes WHERE out_ticket=?) WHERE id=?', outTicket, outTicket);
   }
   weighContainer(f, w, user, { confirm, limit, dry }, after = () => {}) {
@@ -353,7 +356,8 @@ class Store {
         if (b?.status === 'truck' && this.boxTickets(b.id)[0] !== id) throw new AppError(409, 'on_other', `${u.number} is recorded on another lorry`);
         if (b && b.kind !== u.kind) throw new AppError(409, 'kind', `${u.number} is already recorded as a ${b.kind === 'trailer' ? 'chassis' : 'container'}`);
         if (!b) b = { id: Number(this.run('INSERT INTO boxes (kind,number,state) VALUES (?,?,?)', u.kind, u.number, u.state).lastInsertRowid), size: '', party: '', product: '' };
-        this.run('UPDATE boxes SET size=?,product=?,party=? WHERE id=?', u.size || b.size, this.known('product', u.product) || b.product, b.party || t.party, b.id);
+        const product = this.known('product', u.product) || b.product; this.boxCut(b, product);
+        this.run('UPDATE boxes SET size=?,product=?,party=? WHERE id=?', u.size || b.size, product, b.party || t.party, b.id);
         this.run('INSERT INTO weighing_units VALUES (?,?,?)', wid, b.id, u.state);
       }
       this.refreshAround([...new Set([...before, ...this.ticketBoxes(id)].map((x) => x.id))]);
@@ -426,7 +430,7 @@ class Store {
       } else {
         if (b.status !== 'yard') throw new AppError(409, 'not_yard', 'This unit is not in the yard');
         if (f.removed) this.run("UPDATE boxes SET removed=?,out_at=? WHERE id=?", f.removed, Date.now(), id);
-        else this.run('UPDATE boxes SET state=?,marked_at=?,product=?,party=? WHERE id=?', f.state, Date.now(), this.known('product', f.product), this.known('party', f.party), id);
+        else { const product = this.known('product', f.product); this.boxCut(b, product); this.run('UPDATE boxes SET state=?,marked_at=?,product=?,party=? WHERE id=?', f.state, Date.now(), product, this.known('party', f.party), id); }
       }
       this.refreshAround([id]);
       this.audit(user.username, 'box', b.in_ticket, { box: b.number, ...f });
@@ -476,5 +480,5 @@ class Store {
     return { count: list.length, at: last ? fs.statSync(path.join(dir, last)).mtimeMs : null, folder: path.resolve(dir) };
   }
 }
-Object.assign(Store.prototype, require('./lists')(AppError), require('./ops')(AppError, DEFAULTS), require('./office')(AppError), require('./notes')(AppError), require('./sites')(AppError));
+Object.assign(Store.prototype, require('./lists')(AppError), require('./ops')(AppError, DEFAULTS), require('./office')(AppError), require('./notes')(AppError), require('./extras')(AppError), require('./sites')(AppError));
 module.exports = { Store, AppError, DEFAULTS, SECRETS, RULES };

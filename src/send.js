@@ -22,8 +22,9 @@ function build(store, c, kind, b, lang) {
   const { L } = I18N.make(lang);
   if (kind === 'slip') { const { t, pdf } = slipOf(store, b.id, c, lang); return { subject: `${L('Weighing slip')} ${t.ticket_no}, ${t.plate}`, text: `${t.plate}\n${L('Net weight')}: ${docs.kg(t.net)} kg\n\n${c.company}`, attachments: [{ filename: `${t.ticket_no}.pdf`, content: pdf }] }; }
   if (kind === 'invoice') { const v = store.invoice(b.id); return { subject: `${L(docs.docName(v))} ${v.no}`, text: `${v.party}\n${L('Total')}: ${docs.cash(v.total, v.currency)}\n\n${c.company}`, attachments: [{ filename: `${v.no}.pdf`, content: docs.invoice(v, c, lang) }] }; }
-  const rows = store.goods(b), day = new Date(b.from).toLocaleDateString('sv-SE');
-  return { subject: `${L('Weighing report')} ${day}`, text: `${L('Loads')}: ${rows.length}\n\n${c.company}`, attachments: [{ filename: `report-${day}.pdf`, content: docs.report(rows, b, c, lang) }] };
+  if (kind === 'receipt') { const p = store.payment(b.id), v = store.invoice(p.invoice_id); return { subject: `${L(docs.payName(v))} ${p.no}`, text: `${v.party}\n${L('For invoice')}: ${v.no}\n${L('Amount')}: ${docs.cash(p.amount, v.currency)}\n\n${c.company}`, attachments: [{ filename: `${p.no}.pdf`, content: docs.receipt(p, v, c, lang) }] }; }
+  const due = store.due(), rows = store.goods(b), day = new Date(b.from).toLocaleDateString('sv-SE');
+  return { subject: `${L('Weighing report')} ${day}`, text: `${L('Loads')}: ${rows.length}${due.length ? `\n\n${L('Expiry dates')}:\n${due.map((x) => docs.dueLine(x, L)).join('\n')}` : ''}\n\n${c.company}`, attachments: [{ filename: `report-${day}.pdf`, content: docs.report(rows, { ...b, due }, c, lang) }] };
 }
 async function runJob(store, c, j) {
   const b = JSON.parse(j.body);

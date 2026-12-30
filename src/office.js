@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const { linkOf } = require('./myinvois');
 const { CREDITED, COMBO, NOTE } = require('./notes');
+const { PAID, LEFT } = require('./extras');
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const sen = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const PREFIX = { dispatch: 'INV', receive: 'PS' };
@@ -85,14 +86,15 @@ module.exports = (AppError) => ({
   invoice(id) {
     const v = this.get('SELECT * FROM invoices WHERE id=?', id);
     if (!v) throw new AppError(404, 'not_found', 'Invoice not found');
-    return { ...v, ...this.linksOf(v), lines: this.all('SELECT * FROM invoice_lines WHERE invoice_id=? ORDER BY at, rowid', id), contact: this.get('SELECT phone,email,tin,id_type,id_no,sst,selfb FROM parties WHERE name=?', v.party) || {} };
+    const links = this.linksOf(v), pays = this.payments(id), paid = sen(pays.reduce((a, p) => a + p.amount, 0)), owed = v.status !== 'void' && (!v.doc || v.doc === 'dn') && !(v.status === 'paid' && !pays.length); // invois lama yang ditanda bayar tiada rekod bayaran
+    return { ...v, ...links, pays, paid, left: owed ? Math.max(0, sen(v.total - (links.credited - links.refunded) - paid)) : 0, lines: this.all('SELECT * FROM invoice_lines WHERE invoice_id=? ORDER BY at, rowid', id), contact: this.get('SELECT phone,email,tin,id_type,id_no,sst,selfb FROM parties WHERE name=?', v.party) || {} };
   },
   invoices({ q = '', status = '', type = '', limit = 100, offset = 0 }) {
-    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`, day = new Date().setHours(0, 0, 0, 0), open = `i.doc IN ('','dn') AND i.status='issued'`, late = `${open} AND i.due<${day} AND i.total>${CREDITED}`;
-    const by = { issued: `${open} AND i.total>${CREDITED}`, late, paid: "i.doc IN ('','dn') AND i.status='paid'", void: "i.status='void'", mi_bad: "i.mi_status='invalid' AND i.status<>'void'", notes: "i.doc IN ('cn','dn','rn')", con: "i.doc='con'" }[status] || '1';
+    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`, day = new Date().setHours(0, 0, 0, 0), open = `i.doc IN ('','dn') AND i.status='issued'`, due = `${open} AND ROUND(${LEFT},2)>0`, late = `${due} AND i.due<${day}`;
+    const by = { issued: due, late, part: `${due} AND ${PAID}>0`, paid: "i.doc IN ('','dn') AND i.status='paid'", void: "i.status='void'", mi_bad: "i.mi_status='invalid' AND i.status<>'void'", notes: "i.doc IN ('cn','dn','rn')", con: "i.doc='con'" }[status] || '1';
     const w = `FROM invoices i WHERE ${by} AND (?='' OR i.type=?) AND (i.no LIKE ? ESCAPE '\\' OR i.party LIKE ? ESCAPE '\\')`, a = [type, type, like, like];
-    const sum = (t) => this.get(`SELECT COALESCE(ROUND(SUM(i.total-${CREDITED}),2),0) n, COALESCE(ROUND(SUM(CASE WHEN i.due<? THEN i.total-${CREDITED} END),2),0) late FROM invoices i WHERE ${open} AND i.type=?`, day, t);
-    return { rows: this.all(`SELECT i.*, ${CREDITED} credited, EXISTS (SELECT 1 FROM invoices c WHERE c.ref_id=i.id AND c.doc='rn' AND c.status<>'void') refunded, (SELECT c.mi_status ${COMBO}i.id) combo_mi ${w} ORDER BY i.id DESC LIMIT ? OFFSET ?`, ...a, limit, offset), total: this.get(`SELECT COUNT(*) n ${w}`, ...a).n, owed: sum('dispatch'), owing: sum('receive') };
+    const sum = (t) => this.get(`SELECT COALESCE(ROUND(SUM(${LEFT}),2),0) n, COALESCE(ROUND(SUM(CASE WHEN i.due<? THEN ${LEFT} END),2),0) late FROM invoices i WHERE ${open} AND i.type=?`, day, t);
+    return { rows: this.all(`SELECT i.*, ${CREDITED} credited, ${PAID} paid, EXISTS (SELECT 1 FROM invoices c WHERE c.ref_id=i.id AND c.doc='rn' AND c.status<>'void') refunded, (SELECT c.mi_status ${COMBO}i.id) combo_mi ${w} ORDER BY i.id DESC LIMIT ? OFFSET ?`, ...a, limit, offset), total: this.get(`SELECT COUNT(*) n ${w}`, ...a).n, owed: sum('dispatch'), owing: sum('receive') };
   },
   markInvoice(id, act, reason, user) {
     return this.tx(() => {
@@ -101,9 +103,10 @@ module.exports = (AppError) => ({
       if (act !== 'void' && v.doc && v.doc !== 'dn') throw new AppError(409, 'no_pay', 'Only an invoice can be marked as paid');
       const back = act === 'unpaid' && v.adj.find((n) => n.doc === 'rn'); if (back) throw new AppError(409, 'has_note', `Void ${back.no} first`);
       if (act === 'void' && (v.doc === 'cn' || v.doc === 'rn')) this.undoCredit(v);
-      if (act === 'paid') this.run("UPDATE invoices SET status='paid',paid_at=? WHERE id=?", Date.now(), id);
-      else if (act === 'unpaid') this.run("UPDATE invoices SET status='issued',paid_at=NULL WHERE id=?", id);
+      if (act === 'paid') { if (v.left > 0) this.addPayment(v, { amount: v.left, method: 'other' }, user); return this.invoice(id); }
+      if (act === 'unpaid') { this.run("UPDATE payments SET void=1,void_reason='' WHERE invoice_id=? AND void=0", id); this.settle(id, true); }
       else this.run("UPDATE invoices SET status='void',void_reason=? WHERE id=?", reason, id);
+      if (act === 'void' && v.ref_id) this.settle(v.ref_id);
       this.audit(user.username, 'invoice', null, { name: v.no, act, reason });
       const now = this.invoice(id);
       this.event(`${NOTE[v.doc]?.[1] || (v.doc ? 'combined_invoice' : 'invoice')}.${act}`, () => this.publicInvoice(now));
@@ -140,13 +143,13 @@ module.exports = (AppError) => ({
   publicTicket(id) {
     const t = this.visit(id), iso = (n) => (n ? new Date(n).toISOString() : null), scale = new Map(this.scales(true).map((s) => [s.id, s.name]));
     return { id: t.id, ticket_no: t.ticket_no, status: { open: 'on_site', closed: 'completed', void: 'voided' }[t.status], vehicle: { lori: 'lorry', container: 'trailer', tank: 'tanker' }[t.vehicle], purpose: t.vehicle === 'container' ? null : t.type === 'receive' ? 'delivery' : 'collection', plate: t.plate, company: t.party, product: t.product, driver: t.driver,
-      do_no: t.do_no, do_weight_kg: t.do_weight, order_no: t.order_id ? this.get('SELECT no FROM orders WHERE id=?', t.order_id)?.no ?? null : null, notes: t.remarks, in_at: iso(t.in_at), in_weight_kg: t.in_weight, out_at: iso(t.out_at), out_weight_kg: t.out_weight, gross_kg: t.gross, tare_kg: t.tare, net_kg: t.net, over_limit_kg: t.over_by,
-      weighbridge: scale.get(t.in_scale) ?? null, manual: [t.in_source, t.out_source].includes('manual'), simulated: [t.in_source, t.out_source].includes('sim'),
-      ...(t.boxes ? { units: t.boxes.map((b) => ({ number: b.number, kind: b.kind === 'trailer' ? 'chassis' : 'container', product: b.product, state: b.state === 'full' ? 'loaded' : 'empty', empty_kg: b.empty_w, loaded_kg: b.full_w, net_kg: b.net })) } : {}) };
+      do_no: t.do_no, do_weight_kg: t.do_weight, order_no: t.order_id ? this.get('SELECT no FROM orders WHERE id=?', t.order_id)?.no ?? null : null, notes: t.remarks, in_at: iso(t.in_at), in_weight_kg: t.in_weight, out_at: iso(t.out_at), out_weight_kg: t.out_weight, gross_kg: t.gross, tare_kg: t.tare, deducted_kg: t.cut ?? 0, deduction_reason: t.cut ? t.cut_why : '', net_kg: t.net, over_limit_kg: t.over_by,
+      weighbridge: scale.get(t.in_scale) ?? null, manual: [t.in_source, t.out_source].includes('manual'), simulated: [t.in_source, t.out_source].includes('sim'), weighed_once: [t.in_source, t.out_source].includes('tare'),
+      ...(t.boxes ? { units: t.boxes.map((b) => ({ number: b.number, kind: b.kind === 'trailer' ? 'chassis' : 'container', product: b.product, state: b.state === 'full' ? 'loaded' : 'empty', empty_kg: b.empty_w, loaded_kg: b.full_w, deducted_kg: b.cut ?? 0, net_kg: b.net })) } : {}) };
   },
   publicInvoice(v) {
     const iso = (n) => (n ? new Date(n).toISOString() : null);
-    return { id: v.id, no: v.no, document: NOTE[v.doc]?.[1] || (v.doc ? 'combined' : 'invoice'), kind: v.type === 'dispatch' ? 'sale' : 'purchase', ...(NOTE[v.doc] ? { for_invoice: v.ref?.no ?? null, reason: v.notes } : { debited: v.debited ?? 0 }), credited: sen((v.credited ?? 0) - (v.refunded ?? 0)), refunded: v.refunded ?? 0, status: v.status, company: v.party, issued_at: iso(v.at), due_at: iso(v.due), currency: v.currency, net_kg: v.net, subtotal: v.subtotal, tax_name: v.tax_name, tax_rate: v.tax_rate, tax: v.tax, total: v.total, myinvois: v.mi_status ? { status: v.mi_status, test: v.mi_env === 'test', id: v.mi_uuid, link: linkOf(v) } : null,
+    return { id: v.id, no: v.no, document: NOTE[v.doc]?.[1] || (v.doc ? 'combined' : 'invoice'), kind: v.type === 'dispatch' ? 'sale' : 'purchase', ...(NOTE[v.doc] ? { for_invoice: v.ref?.no ?? null, reason: v.notes } : { debited: v.debited ?? 0 }), credited: sen((v.credited ?? 0) - (v.refunded ?? 0)), refunded: v.refunded ?? 0, status: v.status, company: v.party, issued_at: iso(v.at), due_at: iso(v.due), currency: v.currency, net_kg: v.net, subtotal: v.subtotal, tax_name: v.tax_name, tax_rate: v.tax_rate, tax: v.tax, total: v.total, ...(!v.doc || v.doc === 'dn' ? { paid: v.status === 'paid' && !v.pays.length ? v.total : v.paid, balance: v.left, payments: v.pays.map((p) => { const { for_invoice, cancelled, ...x } = this.publicPayment(p); return x; }) } : {}), myinvois: v.mi_status ? { status: v.mi_status, test: v.mi_env === 'test', id: v.mi_uuid, link: linkOf(v) } : null,
       ...(v.lines ? { lines: v.lines.map((l) => ({ ticket_no: l.ticket_no, plate: l.plate, unit: l.unit || null, at: iso(l.at), product: l.product, net_kg: l.net, price_per_tonne: l.price, amount: l.amount })) } : {}) };
   },
 

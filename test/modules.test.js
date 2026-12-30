@@ -115,7 +115,7 @@ test('harga dan invois: harga khusus, cukai, sekali sahaja, dan tiket terkunci',
   assert.throws(() => s.voidTicket(a.id, 'salah timbang', A), (e) => e.code === 'invoiced' && e.message.includes(v.no));
   assert.throws(() => s.editTicket(a.id, { plate: 'WAB1', party: 'X Y', product: 'Pasir', type: 'dispatch', do_no: '', remarks: '', reason: 'salah nama', boxes: [] }, A), code('invoiced'));
   P({ price: 99, party: 'Bina Jaya', since: day0 + 1 }); assert.equal(s.invoice(v.id).total, 936.74); // invois lama tidak berubah
-  assert.equal(s.markInvoice(v.id, 'paid', '', A).status, 'paid'); s.markInvoice(v.id, 'void', 'salah harga', A);
+  assert.equal(s.markInvoice(v.id, 'paid', '', A).status, 'paid'); assert.throws(() => s.markInvoice(v.id, 'void', 'salah harga', A), code('has_payment')); s.markInvoice(v.id, 'unpaid', '', A); s.markInvoice(v.id, 'void', 'salah harga', A);
   assert.equal(s.billable(f).length, 2); assert.equal(s.issue({ ...f, ...extra }, A).no, `INV-${year}-0002`);
   assert.equal(s.ticket(b.id).status, 'closed'); s.voidTicket(b.id, 'salah timbang', A);
   assert.equal(s.issue({ ...f, type: 'receive', party: 'Kuari Maju', ...extra, skip: [] , ...(P({ type: 'receive', price: 20 }), {}) }, A).no, `PS-${year}-0001`);

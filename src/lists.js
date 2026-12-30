@@ -6,10 +6,10 @@ const NAMES = {
 };
 const LIVE = { tickets: "status<>'void'", boxes: "status<>'void'", drivers: '1', lorries: '1', orders: '1', bookings: '1', prices: '1' };
 const GROUPS = {
-  weigh: ['weigh_in', 'weigh_out', 'weigh_container', 'finish'],
-  fix: ['ticket_edit', 'void', 'undo_weighing'],
+  weigh: ['weigh_in', 'weigh_out', 'weigh_once', 'weigh_container', 'finish'],
+  fix: ['ticket_edit', 'deduct', 'void', 'undo_weighing'],
   lists: ['lorry', 'party', 'product', 'driver', 'box', 'order', 'booking'],
-  office: ['price', 'invoice', 'send'],
+  office: ['price', 'invoice', 'payment', 'send'],
   admin: ['config', 'scale', 'barrier', 'api_key', 'site', 'photos', 'user_add', 'user_update', 'login'],
 };
 const median = (list) => { const v = [...list].sort((a, b) => a - b), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
@@ -26,7 +26,7 @@ module.exports = (AppError) => ({
       CREATE INDEX IF NOT EXISTS tickets_plate ON tickets(plate);
       CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
       CREATE INDEX IF NOT EXISTS audit_ticket ON audit(ticket_id);`);
-    this.initOps(); this.initOffice(); this.initNotes(); this.initSites();
+    this.initOps(); this.initOffice(); this.initNotes(); this.initExtras(); this.initSites();
     if (this.kv('lists')) return;
     this.tx(() => { // kali pertama: isi daripada tiket lama. Tiket itu sendiri tidak diubah.
       this.run(`INSERT OR IGNORE INTO lorries (plate,vehicle,party,auto) SELECT plate,vehicle,party,1 FROM tickets WHERE id IN (SELECT MAX(id) FROM tickets WHERE status<>'void' GROUP BY plate)`);
@@ -47,14 +47,14 @@ module.exports = (AppError) => ({
     this.run("INSERT INTO lorries (plate,vehicle,party,auto) VALUES (?,?,?,1) ON CONFLICT(plate) DO UPDATE SET party=CASE WHEN party='' THEN excluded.party ELSE party END", plate, vehicle, party);
   },
   prune() {
-    this.run("DELETE FROM lorries WHERE auto=1 AND tare IS NULL AND max_gross IS NULL AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.plate=lorries.plate AND t.status<>'void')");
+    this.run("DELETE FROM lorries WHERE auto=1 AND tare IS NULL AND max_gross IS NULL AND road_tax IS NULL AND inspect IS NULL AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.plate=lorries.plate AND t.status<>'void')");
     for (const { table, uses } of Object.values(NAMES)) this.run(`DELETE FROM ${table} WHERE auto=1 AND ${uses.map(([t, c]) => `NOT EXISTS (SELECT 1 FROM ${t} x WHERE x.${c}=${table}.name COLLATE NOCASE AND ${LIVE[t].replace('status', 'x.status')})`).join(' AND ')}`);
   },
 
   // Berat kosong terkini bagi setiap lori. Tiket simulasi diabaikan apabila indicator sebenar digunakan.
   tares(plate) {
     return this.all(`SELECT plate,vehicle,tare weight,out_at at,ticket_no no FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY plate,vehicle ORDER BY id DESC) k FROM tickets
-      WHERE status='closed' AND tare>0 ${plate ? 'AND plate=?' : ''} ${this.rules.withSim ? '' : "AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'"}) WHERE k<=10 ORDER BY at DESC`, ...(plate ? [plate] : []));
+      WHERE status='closed' AND tare>0 AND in_source<>'tare' AND COALESCE(out_source,'')<>'tare' ${plate ? 'AND plate=?' : ''} ${this.rules.withSim ? '' : "AND in_source<>'sim' AND COALESCE(out_source,'')<>'sim'"}) WHERE k<=10 ORDER BY at DESC`, ...(plate ? [plate] : []));
   },
   // Nilai yang didaftarkan diutamakan. Jika tiada: median 5 lawatan terakhir, selepas sekurang-kurangnya 2 lawatan.
   usualOf(lorry, vehicle, history) {
@@ -78,10 +78,10 @@ module.exports = (AppError) => ({
     return this.all('SELECT * FROM lorries').map((l) => {
       const history = (tares.get(l.plate) || []).filter((h) => h.vehicle === l.vehicle).map(({ weight, at, no }) => ({ weight, at, no }));
       const usual = this.usualOf(l, l.vehicle, history), v = visits.get(l.plate);
-      return { ...l, usual, history, visits: v?.n || 0, last: v?.last ?? null, off: usual != null && history.length > 0 && Math.abs(history[0].weight - usual) > this.rules.tareLimit };
+      return { ...l, usual, known: this.tareKnown(l, usual, history), history, visits: v?.n || 0, last: v?.last ?? null, off: usual != null && history.length > 0 && Math.abs(history[0].weight - usual) > this.rules.tareLimit };
     }).sort((a, b) => (b.last || 0) - (a.last || 0) || a.plate.localeCompare(b.plate));
   },
-  saveLorry({ id, plate, vehicle, party, tare, max_gross = null, active, remove }, user) {
+  saveLorry({ id, plate, vehicle, party, tare, max_gross = null, road_tax = null, inspect = null, active, remove }, user) {
     return this.tx(() => {
       const old = id ? this.get('SELECT * FROM lorries WHERE id=?', id) : null;
       if (id && !old) throw new AppError(404, 'not_found', 'Lorry not found');
@@ -97,9 +97,10 @@ module.exports = (AppError) => ({
       } else {
         party = this.known('party', party);
         if (!old && this.get('SELECT 1 FROM lorries WHERE plate=?', plate)) throw new AppError(409, 'exists', `${plate} is already in the list`);
-        if (old) this.run('UPDATE lorries SET vehicle=?,party=?,tare=?,max_gross=?,auto=0 WHERE id=?', vehicle, party, tare, max_gross, id);
-        else id = Number(this.run('INSERT INTO lorries (plate,vehicle,party,tare,max_gross) VALUES (?,?,?,?,?)', plate, vehicle, party, tare, max_gross).lastInsertRowid);
-        this.audit(user.username, 'lorry', null, { plate: old?.plate ?? plate, add: !old, changes: this.changes(old || { vehicle: '', party: '', tare: null, max_gross: null }, { vehicle, party, tare, max_gross }) });
+        if (old) this.run('UPDATE lorries SET vehicle=?,party=?,tare=?,max_gross=?,road_tax=?,inspect=?,auto=0 WHERE id=?', vehicle, party, tare, max_gross, road_tax, inspect, id);
+        else id = Number(this.run('INSERT INTO lorries (plate,vehicle,party,tare,max_gross,road_tax,inspect) VALUES (?,?,?,?,?,?,?)', plate, vehicle, party, tare, max_gross, road_tax, inspect).lastInsertRowid);
+        if ((old?.tare ?? null) !== tare) this.run('UPDATE lorries SET tare_at=? WHERE id=?', tare == null ? null : Date.now(), id);
+        this.audit(user.username, 'lorry', null, { plate: old?.plate ?? plate, add: !old, changes: this.changes(old || { vehicle: '', party: '', tare: null, max_gross: null }, { vehicle, party, tare, max_gross, road_tax, inspect }) });
       }
       return this.lorries().find((l) => l.id === id);
     });
@@ -115,8 +116,8 @@ module.exports = (AppError) => ({
     return this.all(`SELECT * FROM ${table}`).map((r) => ({ ...r, ...(n.get(r.name.toLowerCase()) || { tickets: 0, last: 0, used: false }) }))
       .sort((a, b) => b.last - a.last || a.name.localeCompare(b.name));
   },
-  saveName(kind, { id, name, active, remove, confirm, contact }, user) {
-    const { table, uses } = NAMES[kind];
+  saveName(kind, { id, name, active, remove, confirm, contact, cut }, user) {
+    const { table, uses } = NAMES[kind], usual = (n) => { if (cut) this.run('UPDATE products SET cut_pct=?,cut_why=?,auto=0 WHERE name=?', cut.pct, cut.pct ? cut.why : '', n); };
     return this.tx(() => {
       const old = id ? this.get(`SELECT * FROM ${table} WHERE id=?`, id) : null;
       if (id && !old) throw new AppError(404, 'not_found', 'Name not found');
@@ -136,7 +137,7 @@ module.exports = (AppError) => ({
       if (!old) {
         if (other) throw new AppError(409, 'exists', `${other.name} is already in the list`);
         this.run(`INSERT INTO ${table} (name) VALUES (?)`, name);
-        if (contact) this.setContact(name, contact);
+        if (contact) this.setContact(name, contact); usual(name);
         this.audit(user.username, kind, null, { name, add: true });
         return { ok: true };
       }
@@ -147,8 +148,10 @@ module.exports = (AppError) => ({
       for (const [t, c] of uses) { const r = Number(this.run(`UPDATE ${t} SET ${c}=? WHERE ${c}=? COLLATE NOCASE`, to, old.name).changes); if (t === 'tickets') n = r; }
       if (into && kind === 'party') for (const c of this.partyFields()) if (!into[c] && old[c]) this.run(`UPDATE parties SET ${c}=? WHERE id=?`, old[c], into.id);
       if (into) { this.run(`DELETE FROM ${table} WHERE id=?`, id); this.run(`UPDATE ${table} SET active=1,auto=0 WHERE id=?`, into.id); } else this.run(`UPDATE ${table} SET name=?,auto=0 WHERE id=?`, name, id);
-      if (contact) this.setContact(to, contact);
-      if (old.name !== to || !contact) this.audit(user.username, kind, null, { name: old.name, to, merge: !!into, tickets: n });
+      if (contact) this.setContact(to, contact); usual(to);
+      const cuts = cut ? this.changes({ cut_pct: old.cut_pct, cut_why: old.cut_why }, { cut_pct: cut.pct, cut_why: cut.pct ? cut.why : '' }) : {};
+      if (old.name === to && Object.keys(cuts).length) this.audit(user.username, kind, null, { name: old.name, changes: cuts });
+      else if (old.name !== to || !contact) this.audit(user.username, kind, null, { name: old.name, to, merge: !!into, tickets: n });
       else this.audit(user.username, kind, null, { name: old.name, contact: true });
       return { ok: true };
     });

@@ -41,8 +41,8 @@ module.exports = (AppError) => ({
       const v = this.invoice(id), whole = Array.isArray(items), more = kind === 'dn', [pre, doc, act] = NOTE[kind];
       if (v.status === 'void') throw new AppError(409, 'void', 'The invoice is already voided');
       if (v.doc === 'cn' || v.doc === 'rn' || (more && v.doc === 'dn') || (whole && (v.doc || more))) throw new AppError(409, 'no_credit', 'This note can only be made for an invoice');
-      if (kind === 'rn' && v.status !== 'paid') throw new AppError(409, 'not_paid', 'Mark it as paid before you refund it');
-      const left = more ? Infinity : sen(v.total - v.credited); if (left <= 0) throw new AppError(409, 'credited', 'This invoice is already fully credited');
+      if (kind === 'rn' && v.status !== 'paid') throw new AppError(409, 'not_paid', 'Record the full payment before you refund it');
+      const left = more ? Infinity : sen(v.total - v.credited - (v.status === 'issued' ? v.paid : 0)); if (left <= 0) throw new AppError(409, 'credited', 'This invoice is already fully credited');
       let lines, sub, tax;
       if (whole) {
         const done = new Set(v.credits.flatMap((c) => this.all('SELECT item FROM invoice_lines WHERE invoice_id=?', c.id).map((l) => l.item.slice(1))));
@@ -57,7 +57,7 @@ module.exports = (AppError) => ({
       }
       if (sen(sub + tax) > left) throw new AppError(409, 'too_much', `The amount can't be more than ${left.toFixed(2)}, tax included`);
       const now = Date.now(), open = more && v.doc !== 'con', no = this.nextNo((v.type === 'receive' ? 'S' : '') + pre), n = this.addDoc({ no, type: v.type, doc: kind, ref_id: id, party: v.party, address: v.address, at: now, since: v.since, until: v.until, net: Math.round(lines.reduce((a, l) => a + l.net, 0) * 1000) / 1000, subtotal: sub, tax_name: v.tax_name, tax_rate: v.tax_rate, tax, total: sen(sub + tax), currency: v.currency, notes: reason, due: open ? due : null, status: open ? 'issued' : 'paid', paid_at: open ? null : now, by: user.name }, lines);
-      this.run('UPDATE invoices SET status=status WHERE id=?', id); // hantar baki baharu ke ibu pejabat
+      this.run('UPDATE invoices SET status=status WHERE id=?', id); this.settle(id); // hantar baki baharu ke ibu pejabat
       const c = this.invoice(n); this.audit(user.username, 'invoice', null, { name: no, act, of: v.no, total: c.total, reason }); this.event(`${doc}.issued`, () => this.publicInvoice(c));
       return c;
     });
@@ -66,6 +66,7 @@ module.exports = (AppError) => ({
   assertVoid(v) {
     if (v.status === 'void') throw new AppError(409, 'void', 'The invoice is already voided');
     if (v.adj.length) throw new AppError(409, 'has_note', `Void ${v.adj[0].no} first`);
+    if (v.pays.length) throw new AppError(409, 'has_payment', `Cancel payment ${v.pays[0].no} first`);
     if (!v.doc && v.combo) throw new AppError(409, 'in_combo', `This is already in ${v.combo.no}. Issue a credit note instead.`);
     if (v.doc === 'cn' || v.doc === 'rn') for (const l of v.lines) {
       const item = l.item.slice(1), was = this.get('SELECT free FROM invoice_lines WHERE invoice_id=? AND item=?', v.ref_id, item);

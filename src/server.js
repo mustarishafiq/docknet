@@ -9,6 +9,7 @@ const makePhotos = require('./photos');
 const makeHub = require('./hub');
 const { makeMi, isTin, ID_OK } = require('./myinvois');
 const { runJob } = require('./send');
+const { PAY } = require('./docs');
 const { reason } = require('./web');
 const { autodetect, serialListener } = require('./autodetect');
 const I18N = require('../public/lang');
@@ -19,8 +20,8 @@ const PUBLIC = path.join(__dirname, '..', 'public');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.woff2': 'font/woff2' };
 
 // Kod dalam database kekal; CSV memaparkan label.
-const SRC = { serial: 'Indicator', tcp: 'Indicator', sim: 'Simulated', manual: 'Manual' };
-const CODES = { doc: { inv: 'Invoice', cn: 'Credit note', dn: 'Debit note', rn: 'Refund note', con: 'Combined invoice' }, vehicle: { lori: 'Lorry', container: 'Trailer', tank: 'Tanker' }, kind: { trailer: 'Chassis', container: 'Container' }, state: { empty: 'Empty', full: 'Loaded' }, type: { receive: 'Delivery', dispatch: 'Collection' },
+const SRC = { tare: 'Recorded empty weight', serial: 'Indicator', tcp: 'Indicator', sim: 'Simulated', manual: 'Manual' };
+const CODES = { method: PAY, doc: { inv: 'Invoice', cn: 'Credit note', dn: 'Debit note', rn: 'Refund note', con: 'Combined invoice' }, vehicle: { lori: 'Lorry', container: 'Trailer', tank: 'Tanker' }, kind: { trailer: 'Chassis', container: 'Container' }, state: { empty: 'Empty', full: 'Loaded' }, type: { receive: 'Delivery', dispatch: 'Collection' },
   status: { open: 'On site', closed: 'Completed', void: 'Voided', truck: 'On lorry', yard: 'In the yard', out: 'Left', issued: 'Unpaid', paid: 'Paid' }, size: { '20 kaki': '20 ft', '40 kaki': '40 ft', 'Tank ISO': 'ISO tank' }, in_source: SRC, out_source: SRC };
 
 const text = (v, max = 80) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max);
@@ -72,7 +73,7 @@ function createApp({ dir, miHosts }) {
     for (const r of rows) { const u = units.get(r.id); if (u) u.configure(r); else units.set(r.id, new Scale(r, store, () => ({ url: config.plateUrl, token: config.plateToken }))); }
     rules();
   }
-  const rules = () => { store.rules = { withSim: allSim(), tareLimit: config.tareLimit, limits: { lori: config.limitLori, tank: config.limitTank, container: config.limitContainer }, overAdmin: config.overAdmin, slotMinutes: config.slotMinutes, slotMax: config.slotMax, hook: config.hookUrl, mailSlips: config.mailSlips && !!config.smtpHost }; };
+  const rules = () => { store.rules = { withSim: allSim(), tareLimit: config.tareLimit, tareDays: config.tareDays, expDays: config.expDays, limits: { lori: config.limitLori, tank: config.limitTank, container: config.limitContainer }, overAdmin: config.overAdmin, slotMinutes: config.slotMinutes, slotMax: config.slotMax, hook: config.hookUrl, mailSlips: config.mailSlips && !!config.smtpHost }; };
 
   // Paparan luar: hanya berat, arahan dan plat yang dipanggil. Tiada butiran lain.
   const shown = (u, s) => {
@@ -145,6 +146,9 @@ function createApp({ dir, miHosts }) {
   const release = (id) => { for (const u of units.values()) if (u.lock === id) u.setLock(null); };
   const extra = (body) => ({ ...(body.order_id !== undefined ? { order_id: body.order_id ? numberIn(body.order_id, 1, 1e12, 'Order', true) : null } : {}), ...(body.do_weight !== undefined && body.do_weight !== '' ? { do_weight: numberIn(body.do_weight, 0, 200000, 'Weight on the DO') } : {}) });
 
+  // Potongan: tiada langsung bermaksud ikut kebiasaan produk; kosong atau 0 bermaksud tiada potongan.
+  const cutFields = (b) => { const n = (v, hi, label) => (v == null || v === '' ? null : numberIn(v, 0, hi, label) || null); return b.cut_pct === undefined && b.cut_kg === undefined ? undefined : { cut_pct: n(b.cut_pct, 90, 'Deduction (%)'), cut_kg: n(b.cut_kg, 100000, 'Deduction (kg)'), cut_why: text(b.cut_why, 80) }; };
+  const dateOr = (v) => { if (v == null || v === '') return null; dayStart(v); return v; };
   const fails = new Map();
   const cookie = (t, age) => `wb=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}`;
   const userFields = (b) => {
@@ -214,11 +218,12 @@ function createApp({ dir, miHosts }) {
       need(['lori', 'tank'].includes(f.vehicle), 'Choose the vehicle type');
       need(['receive', 'dispatch'].includes(f.type), 'Choose delivery or collection');
       const w = capture(body, user);
+      if (body.once === true) return saved(w, store.weighOnce({ ...f, cut: cutFields(body) }, w, user, hold(w), body.confirm === true), f.type === 'receive' ? 'in' : 'out');
       return saved(w, store.weighIn(f, w, user, hold(w), body.confirm === true), 'in');
     } },
     'POST /api/weigh-out': { fn: ({ body, user }) => {
       const w = capture(body, user);
-      return saved(w, store.weighOut(numberIn(body.id, 1, 1e12, 'Ticket', true), { do_no: text(body.do_no), remarks: text(body.remarks, 240), driver: text(body.driver), driver_off: !!body.driver_off, ...extra(body) }, w, user, body.confirm === true, hold(w)), 'out');
+      return saved(w, store.weighOut(numberIn(body.id, 1, 1e12, 'Ticket', true), { do_no: text(body.do_no), remarks: text(body.remarks, 240), driver: text(body.driver), driver_off: !!body.driver_off, cut: cutFields(body), ...extra(body) }, w, user, body.confirm === true, hold(w)), 'out');
     } },
     'POST /api/weigh-container': { fn: ({ body, user }) => {
       const f = visitFields(body), w = capture(body, user);
@@ -242,9 +247,10 @@ function createApp({ dir, miHosts }) {
     // Operator boleh daftar pemandu dan rekod berat mingguan. Tukar nama atau nyahaktifkan: admin sahaja.
     'POST /api/driver': { fn: ({ body, user }) => {
       const f = { id: body.id ? numberIn(body.id, 1, 1e12, 'Pemandu', true) : null, confirm: body.confirm === true };
-      if (f.id && (body.name != null || body.active != null)) need(user.role === 'admin', 'Admins only');
+      if (f.id && (body.name != null || body.active != null || body.licence !== undefined)) need(user.role === 'admin', 'Admins only');
       if (!f.id || body.name != null) { f.name = text(body.name).replace(/\s+/g, ' '); f.party = nameText(body.party); need(f.name.length >= 2, 'Enter the driver name'); }
       if (body.active != null) f.active = !!body.active;
+      if (body.licence !== undefined) f.licence = dateOr(body.licence);
       if (body.weight != null && body.weight !== '') f.weight = Math.round(numberIn(body.weight, 30, 250, 'Driver weight (kg)') * 10) / 10;
       return store.saveDriver(f, user);
     } },
@@ -257,6 +263,7 @@ function createApp({ dir, miHosts }) {
       need(['empty', 'full'].includes(body.state), 'Choose empty or loaded');
       return store.updateBox(id, { state: body.state, product: nameText(body.product), party: nameText(body.party) }, user);
     } },
+    'POST /api/deduct': { fn: ({ body, user }) => store.deduct({ ...(body.box ? { box: numberIn(body.box, 1, 1e12, 'Kontena', true) } : { ticket: numberIn(body.id, 1, 1e12, 'Ticket', true) }), ...(cutFields(body) || {}), reason: text(body.reason, 200) }, user) },
     'POST /api/void': { admin: true, fn: ({ body, user }) => {
       const reason = text(body.reason, 200);
       need(reason.length >= 5, 'Enter why it is voided');
@@ -277,12 +284,12 @@ function createApp({ dir, miHosts }) {
       return store.editTicket(numberIn(body.id, 1, 1e12, 'Ticket', true), f, user);
     } },
     // light=1: tanpa sejarah berat, untuk borang timbang
-    'GET /api/lists': { fn: ({ q, user }) => ({ limit: config.tareLimit, max: store.rules.limits, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party').map((p) => (user.role === 'admin' ? p : { ...p, tin: undefined, id_type: undefined, id_no: undefined, sst: undefined, selfb: undefined })), product: store.names('product'), apart: store.apart() }) },
+    'GET /api/lists': { fn: ({ q, user }) => ({ limit: config.tareLimit, max: store.rules.limits, lorries: store.lorries().map((l) => (q.get('light') ? { ...l, history: [] } : l)), party: store.names('party').map((p) => (user.role === 'admin' ? p : { ...p, tin: undefined, id_type: undefined, id_no: undefined, sst: undefined, selfb: undefined })), product: store.names('product'), apart: store.apart(), expDays: config.expDays, due: store.due() }) },
     'POST /api/lorry': { admin: true, fn: ({ body, user }) => {
       const id = body.id ? numberIn(body.id, 1, 1e12, 'Lorry', true) : null;
       if (id && body.remove) return store.saveLorry({ id, remove: true }, user);
       if (id && body.active != null) return store.saveLorry({ id, active: !!body.active }, user);
-      const f = { id, plate: plateText(body.plate), vehicle: body.vehicle, party: nameText(body.party), tare: body.tare == null || body.tare === '' ? null : numberIn(body.tare, 100, 60000, 'Empty weight'), max_gross: body.max_gross == null || body.max_gross === '' ? null : numberIn(body.max_gross, 500, 200000, 'Load limit') };
+      const f = { id, plate: plateText(body.plate), vehicle: body.vehicle, party: nameText(body.party), tare: body.tare == null || body.tare === '' ? null : numberIn(body.tare, 100, 60000, 'Empty weight'), max_gross: body.max_gross == null || body.max_gross === '' ? null : numberIn(body.max_gross, 500, 200000, 'Load limit'), road_tax: dateOr(body.road_tax), inspect: dateOr(body.inspect) };
       need(id || /^[A-Z0-9-]{2,}$/.test(f.plate), 'Enter a valid plate number');
       need(['lori', 'container', 'tank'].includes(f.vehicle), 'Choose the vehicle type');
       return store.saveLorry(f, user);
@@ -293,6 +300,7 @@ function createApp({ dir, miHosts }) {
       if (f.id && body.remove) f.remove = true; else if (f.id && body.active != null) f.active = !!body.active;
       else { f.name = nameText(body.name); need(f.name.length >= 2, 'Enter a name'); }
       if (f.name && body.kind === 'party' && body.phone !== undefined) f.contact = { address: text(body.address, 240), phone: text(body.phone, 40), email: text(body.email, 120) };
+      if (f.name && body.kind === 'product' && body.cut_pct !== undefined) { const c = cutFields(body); f.cut = { pct: c.cut_pct, why: c.cut_why }; }
       if (f.contact && body.tin !== undefined) {
         const up = (s, n) => text(s, n).toUpperCase().replace(/\s+/g, ''), x = Object.assign(f.contact, { tin: up(body.tin, 20), id_type: (ID_OK[body.id_type] && body.id_type) || 'BRN', id_no: up(body.id_no, 24), sst: up(body.sst, 35), city: text(body.city, 50), postcode: text(body.postcode, 10), state: /^(0[1-9]|1[0-6])$/.test(body.state) ? body.state : '', country: up(body.country, 3) || 'MYS', selfb: body.selfb ? 1 : 0 });
         if (x.id_type !== 'PASSPORT' && x.id_type !== 'ARMY') x.id_no = x.id_type === 'NRIC' ? x.id_no.replace(/-/g, '') : x.id_no;
@@ -316,7 +324,7 @@ function createApp({ dir, miHosts }) {
       const u = unit(scale), signal = sig ? validateSignal({ ...u.config, ...given }) : null;
       if (signal?.source === 'serial') need(![...units.values()].some((x) => x !== u && x.config.source === 'serial' && x.config.serialPath.toLowerCase() === signal.serialPath.toLowerCase()), 'Another weighbridge already uses this serial port');
       const c = { ...config, ...given };
-      const next = wide ? { company: text(c.company, 120) || DEFAULTS.company, system: text(c.system, 40) || DEFAULTS.system, address: text(c.address, 240), tareLimit: numberIn(c.tareLimit, 10, 20000, 'Empty weight difference'), ...more.general(c, given, config) } : null;
+      const next = wide ? { company: text(c.company, 120) || DEFAULTS.company, system: text(c.system, 40) || DEFAULTS.system, address: text(c.address, 240), tareLimit: numberIn(c.tareLimit, 10, 20000, 'Empty weight difference'), tareDays: numberIn(c.tareDays, 0, 3650, 'Days a recorded empty weight can be used', true), expDays: numberIn(c.expDays, 0, 365, 'Days before the expiry date', true), ...more.general(c, given, config) } : null;
       const before = config;
       if (next) { store.tx(() => { store.setKv('config', next); store.audit(user.username, 'config', null, { changes: more.mask(store.changes(config, next)) }); }); config = store.config(); more.changed(config, before); }
       if (signal) store.saveScale(u.id, { config: signal }, user);
@@ -373,13 +381,13 @@ function createApp({ dir, miHosts }) {
   const filter = (q) => ({ q: text(q.get('q')), from: dayStart(q.get('from')), to: dayStart(q.get('to'), 1), status: ['open', 'closed', 'void'].includes(q.get('status')) ? q.get('status') : '', ids: store.scaleIds(q.get('at')) });
 
   function boxesCsv(q, res) {
-    sendCsv(q, res, 'containers.csv', [['Number', 'number'], ['Unit', 'kind'], ['Size', 'size'], ['Status', 'status'], ['Condition', 'state'], ['Purpose', 'type'], ['Company', 'party'], ['Product', 'product'], ['Empty weight (kg)', 'empty_w'], ['Manual empty weight (kg)', 'empty_manual'], ['Loaded weight (kg)', 'full_w'], ['Goods weight (kg)', 'net'],
+    sendCsv(q, res, 'containers.csv', [['Number', 'number'], ['Unit', 'kind'], ['Size', 'size'], ['Status', 'status'], ['Condition', 'state'], ['Purpose', 'type'], ['Company', 'party'], ['Product', 'product'], ['Empty weight (kg)', 'empty_w'], ['Manual empty weight (kg)', 'empty_manual'], ['Loaded weight (kg)', 'full_w'], ['Deducted (kg)', 'cut'], ['Deduction reason', 'cut_why'], ['Goods weight (kg)', 'net'],
       ['Ticket in', 'in_no'], ['Lorry in', 'in_plate'], ['Time in', 'in_at'], ['Ticket out', 'out_no'], ['Lorry out', 'out_plate'], ['Time out', 'out_at'], ['Removal reason', 'removed'], ['Simulated', 'sim']], store.boxes('all', text(q.get('q')), -1, store.scaleIds(q.get('at'))));
   }
   function csv(q, res) {
     const cols = [['Ticket no.', 'ticket_no'], ['Status', 'status'], ['Vehicle', 'vehicle'], ['Purpose', 'type'], ['Plate', 'plate'], ['Customer/Supplier', 'party'], ['Product', 'product'], ['Driver', 'driver'], ['DO no.', 'do_no'],
       ['Time in', 'in_at'], ['Weight in (kg)', 'in_weight'], ['Source in', 'in_source'], ['Operator in', 'in_by'], ['Time out', 'out_at'], ['Weight out (kg)', 'out_weight'], ['Source out', 'out_source'], ['Operator out', 'out_by'],
-      ['Gross (kg)', 'gross'], ['Tare (kg)', 'tare'], ['Net (kg)', 'net'], ['Notes', 'remarks'], ['Driver weight in (kg)', 'in_dw'], ['Driver out', 'out_driver'], ['Driver weight out (kg)', 'out_dw'], ['Order', 'order_no'], ['Weight on the DO (kg)', 'do_weight'], ['Over the limit (kg)', 'over_by'], ['Weighbridge in', 'in_name'], ['Weighbridge out', 'out_name'], ['Void reason', 'void_reason']];
+      ['Gross (kg)', 'gross'], ['Tare (kg)', 'tare'], ['Deducted (kg)', 'cut'], ['Deduction reason', 'cut_why'], ['Net (kg)', 'net'], ['Notes', 'remarks'], ['Driver weight in (kg)', 'in_dw'], ['Driver out', 'out_driver'], ['Driver weight out (kg)', 'out_dw'], ['Order', 'order_no'], ['Weight on the DO (kg)', 'do_weight'], ['Over the limit (kg)', 'over_by'], ['Weighbridge in', 'in_name'], ['Weighbridge out', 'out_name'], ['Void reason', 'void_reason']];
     const { rows } = store.search({ ...filter(q), limit: -1 });
     const nos = new Map(store.all('SELECT id,no FROM orders').map((o) => [o.id, o.no])), names = new Map(store.scales(true).map((x) => [x.id, x.name]));
     // Jenis urusan lori kontena direkod pada setiap kontena
@@ -387,11 +395,15 @@ function createApp({ dir, miHosts }) {
   }
   function sitesCsv(q, res) {
     sendCsv(q, res, 'sites.csv', [['Site', 'site'], ['Ticket no.', 'ticket_no'], ['Status', 'status'], ['Vehicle', 'vehicle'], ['Purpose', 'type'], ['Plate', 'plate'], ['Customer/Supplier', 'party'], ['Product', 'product'], ['Driver', 'driver'], ['DO no.', 'do_no'], ['Order', 'order_no'], ['Time in', 'in_at'], ['Weight in (kg)', 'in_weight'], ['Source in', 'in_source'], ['Operator in', 'in_by'], ['Time out', 'out_at'], ['Weight out (kg)', 'out_weight'], ['Source out', 'out_source'], ['Operator out', 'out_by'],
-      ['Gross (kg)', 'gross'], ['Tare (kg)', 'tare'], ['Net (kg)', 'net'], ['Notes', 'remarks'], ['Weight on the DO (kg)', 'do_weight'], ['Weighbridge in', 'in_name'], ['Weighbridge out', 'out_name'], ['Void reason', 'void_reason']], store.siteTickets({ ...filter(q), site: more.siteId(q), limit: -1 }).rows.map((r) => (r.vehicle === 'container' ? { ...r, type: '' } : r)));
+      ['Gross (kg)', 'gross'], ['Tare (kg)', 'tare'], ['Deducted (kg)', 'cut'], ['Deduction reason', 'cut_why'], ['Net (kg)', 'net'], ['Notes', 'remarks'], ['Weight on the DO (kg)', 'do_weight'], ['Weighbridge in', 'in_name'], ['Weighbridge out', 'out_name'], ['Void reason', 'void_reason']], store.siteTickets({ ...filter(q), site: more.siteId(q), limit: -1 }).rows.map((r) => (r.vehicle === 'container' ? { ...r, type: '' } : r)));
   }
   function invoicesCsv(q, res) {
     const rows = store.all("SELECT i.no,CASE i.doc WHEN '' THEN 'inv' ELSE i.doc END doc,(SELECT r.no FROM invoices r WHERE r.id=i.ref_id) ref_no,i.type,i.status,i.party,i.at issued_at,i.due due_at,i.currency,i.tax_rate,CASE WHEN i.doc IN ('cn','rn') THEN -i.tax ELSE i.tax END tax,CASE WHEN i.doc IN ('cn','rn') THEN -i.total ELSE i.total END total,l.ticket_no,l.plate,l.unit,l.at line_at,l.product,CASE WHEN i.doc IN ('cn','rn') THEN -l.net ELSE l.net END net,l.price,CASE WHEN i.doc IN ('cn','rn') THEN -l.amount ELSE l.amount END amount FROM invoices i JOIN invoice_lines l ON l.invoice_id=i.id WHERE i.at>=? AND i.at<? AND l.item NOT LIKE 'i%' ORDER BY i.id, l.rowid", dayStart(q.get('from')), dayStart(q.get('to'), 1));
     sendCsv(q, res, 'invoices.csv', [['Invoice no.', 'no'], ['Document', 'doc'], ['For invoice', 'ref_no'], ['Purpose', 'type'], ['Status', 'status'], ['Company', 'party'], ['Date', 'issued_at'], ['Due', 'due_at'], ['Ticket no.', 'ticket_no'], ['Plate', 'plate'], ['Container', 'unit'], ['Time out', 'line_at'], ['Product', 'product'], ['Net (kg)', 'net'], ['Price per tonne', 'price'], ['Amount', 'amount'], ['Tax %', 'tax_rate'], ['Invoice tax', 'tax'], ['Invoice total', 'total'], ['Currency', 'currency']], rows);
+  }
+  function paymentsCsv(q, res) {
+    sendCsv(q, res, 'payments.csv', [['Receipt no.', 'no'], ['Date', 'paid_at'], ['Purpose', 'type'], ['Company', 'party'], ['For invoice', 'inv'], ['Amount', 'amount'], ['Currency', 'currency'], ['Payment method', 'method'], ['Reference', 'ref'], ['Recorded by', 'by'], ['Status', 'state'], ['Cancel reason', 'void_reason']],
+      store.all("SELECT p.*,p.at paid_at,i.no inv,i.type,i.party,i.currency,CASE WHEN p.void=1 THEN 'void' ELSE '' END state FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.at>=? AND p.at<? ORDER BY p.at,p.id", dayStart(q.get('from')), dayStart(q.get('to'), 1)));
   }
   function sendCsv(q, res, name, cols, rows) {
     const { L } = I18N.make(q.get('lang')), code = (k, v) => (CODES[k]?.[v] ? L(CODES[k][v]) : v);
@@ -460,6 +472,7 @@ function createApp({ dir, miHosts }) {
       if (key === 'GET /api/export-boxes') return boxesCsv(url.searchParams, res);
       if (key === 'GET /api/export-sites') { if (config.hubRole !== 'head') throw new AppError(404, 'not_found', 'Not found'); return sitesCsv(url.searchParams, res); }
       if (key === 'GET /api/export-invoices') { if (user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only'); return invoicesCsv(url.searchParams, res); }
+      if (key === 'GET /api/export-payments') { if (user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only'); return paymentsCsv(url.searchParams, res); }
       if (!route) throw new AppError(404, 'not_found', 'Not found');
       if (route.admin && user.role !== 'admin') throw new AppError(403, 'admin', 'Admins only');
       const body = req.method === 'POST' ? await readBody(req, route.anyBody) : null;

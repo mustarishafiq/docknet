@@ -295,3 +295,12 @@ input[list]::-webkit-calendar-picker-indicator{color:transparent;display:block!i
 .week.calm{background:#dfe8fb}.acts.even{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.acts.even>:only-child,.acts.even>:last-child:nth-child(odd){grid-column:1/-1}@media(min-width:641px) and (max-width:1000px){.pickb.short .opt{flex-direction:column;justify-content:center;gap:5px;text-align:center;padding:9px 6px}}.acts.even>.btn{white-space:nowrap;padding-inline:12px}.picks.fresh .row{opacity:1}.picks.fresh{max-height:min(250px,34vh)}@media(max-width:400px){.acts.even>.btn{white-space:normal;line-height:1.2;font-size:.95rem;padding-inline:8px}}
 [data-how] .check{margin-top:10px}
 .nb{white-space:nowrap}.pickb.n3{grid-template-columns:repeat(3,minmax(0,1fr))}.pickb.n2{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+/* potongan, timbang sekali, tarikh tamat dan bayaran */
+#duenote:empty{display:none}.duen{display:flex;gap:11px;align-items:flex-start}.duen svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.duen span{display:block}.duen.wait svg{color:var(--amber)}.duen.err svg{color:var(--red)}
+#once .check{padding:11px 14px;align-items:center;animation:enter .35s var(--ease)}#once .check b,#once .check small{display:block}#once .check small{font-weight:450;margin-top:2px}#onceold{text-align:center}#onceon{animation:enter .35s var(--ease)}#onceon .lines,.lines.sum{background:var(--page);border-radius:16px;padding:13px 15px}.lines b{white-space:nowrap}
+.dues{list-style:none;margin:0;padding:0;display:grid;gap:8px}.dues li{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--page);border-radius:14px;padding:10px 14px}.dues small{display:block}
+.calc.four{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 0}@media(min-width:560px){.calc.four{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.cutline{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--page);border-radius:14px;padding:10px 14px}.cutline .btn{background:#fff;flex:none}.cutline small{display:block}
+.week.bad{--st:var(--red);background:#ffd9d2}.g-bad{background:#ffe1dc;color:var(--red)}
+.menu em{min-width:26px;padding:2px 8px;border-radius:99px;background:#ffd45e;color:#4a3000;font-size:.85rem;font-weight:700;text-align:center}#more-nav .spot{min-width:0;width:10px;height:10px;padding:0;top:6px;left:calc(50% + 9px)}
+.acts.start>*{flex:0 1 auto}@media(max-width:640px){.acts.start>*{flex:1 1 0}}

@@ -9,6 +9,7 @@ const { relayOk, urlOk, reason } = require('./web');
 const { fromText } = require('./plate');
 const docs = require('./docs');
 const { isTin, ID_OK } = require('./myinvois');
+const { METHODS } = require('./extras');
 const send = require('./send');
 
 module.exports = (ctx) => {
@@ -22,7 +23,7 @@ module.exports = (ctx) => {
   const lines = (s) => String(s ?? '').split('\n').map((x) => x.trim().slice(0, 500)).filter(Boolean);
   const host = (u) => { try { return new URL(u.replace(/^(GET|POST|PUT)\s+/i, '')).host; } catch { return ''; } };
   const lan = () => Object.values(os.networkInterfaces()).flat().filter((x) => x && x.family === 'IPv4' && !x.internal).map((x) => x.address);
-  const scaleOut = (s) => ({ id: s.id, name: s.name, site: s.site, prefix: s.prefix, active: !!s.active, display_key: s.display_key, plate_key: s.plate_key,
+  const scaleOut = (s) => ({ id: s.id, name: s.name, site: s.site, prefix: s.prefix, calib: s.calib, active: !!s.active, display_key: s.display_key, plate_key: s.plate_key,
     cameras: s.cameras.map(({ pass, ...c }) => ({ ...c, has: !!pass })), io: { ...s.io, pass: undefined, has: !!s.io.pass }, trouble: Object.values(units.get(s.id)?.trouble || {}) });
   const period = (q) => ({ from: dayStart(q.get('from')), to: dayStart(q.get('to'), 1) });
   const kind = (v) => oneOf(v, ['receive', 'dispatch'], 'Purpose');
@@ -63,6 +64,7 @@ module.exports = (ctx) => {
     'POST /api/scale': { admin: true, fn: ({ body, user }) => {
       const old = body.id ? store.scale(id(body.id, 'Weighbridge')) : null, f = {};
       if (!old || body.name != null) { f.name = text(body.name, 40); f.site = text(body.site, 40); f.prefix = text(body.prefix, 6).toUpperCase() || 'WB'; need(f.name.length >= 2, 'Enter a name'); need(/^[A-Z0-9]{1,6}$/.test(f.prefix), 'The ticket prefix can only have letters and numbers'); }
+      if (old && body.calib !== undefined) f.calib = body.calib ? isDay(body.calib) : null;
       if (old && body.active != null) f.active = !!body.active;
       if (old && body.cameras) {
         need(Array.isArray(body.cameras) && body.cameras.length <= 4, 'Up to 4 cameras for each weighbridge');
@@ -125,7 +127,7 @@ module.exports = (ctx) => {
       need(f.product, 'Choose a product'); return store.savePrice(f, user);
     } },
     'GET /api/unbilled': { admin: true, fn: ({ q }) => { const f = invoiceFields(Object.fromEntries(q)); return f.party || q.get('list') ? store.billable(f) : store.unbilled(f); } },
-    'GET /api/invoices': { admin: true, fn: ({ q }) => store.invoices({ q: text(q.get('q')), status: ['issued', 'paid', 'void', 'late', 'mi_bad', 'notes', 'con'].includes(q.get('status')) ? q.get('status') : '', type: ['receive', 'dispatch'].includes(q.get('type')) ? q.get('type') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
+    'GET /api/invoices': { admin: true, fn: ({ q }) => store.invoices({ q: text(q.get('q')), status: ['issued', 'paid', 'void', 'late', 'part', 'mi_bad', 'notes', 'con'].includes(q.get('status')) ? q.get('status') : '', type: ['receive', 'dispatch'].includes(q.get('type')) ? q.get('type') : '', offset: numberIn(q.get('offset') || 0, 0, 1e9, 'Offset', true) }) },
     'GET /api/invoice': { admin: true, fn: ({ q }) => mi.view(store.invoice(id(q.get('id'), 'Invoice'))) },
     'POST /api/invoice': { admin: true, fn: async ({ body, user }) => {
       if (body.id) {
@@ -137,6 +139,12 @@ module.exports = (ctx) => {
       const c = cfg();
       const v = store.issue({ ...invoiceFields(body), skip: (body.skip || []).map(String), due: body.due ? dayStart(body.due) : null, notes: text(body.notes, 400), tax_name: c.taxName, tax_rate: c.taxRate, currency: c.currency }, user);
       return auto(v);
+    } },
+    'POST /api/payment': { admin: true, fn: ({ body, user }) => {
+      if (body.id) { const why = text(body.reason, 200); need(why.length >= 5, 'Enter why the payment is cancelled'); return mi.view(store.unpay(id(body.id, 'Payment'), why, user)); }
+      const day = body.date ? isDay(body.date) : '', now = new Date().toLocaleDateString('sv-SE'); need(day <= now, "The payment date can't be in the future");
+      const p = store.pay(id(body.invoice, 'Invoice'), { amount: numberIn(body.amount, 0.01, 1e12, 'Amount'), method: oneOf(body.method, METHODS, 'Payment method'), ref: text(body.ref, 80), at: day && day < now ? dayStart(day) + 432e5 : Date.now() }, user);
+      return { payment: p, invoice: mi.view(store.invoice(p.invoice_id)) };
     } },
     'POST /api/note': { admin: true, fn: ({ body, user }) => {
       const reason = text(body.reason, 200); need(reason.length >= 5, 'Enter the reason for the note'); need(body.items == null || (Array.isArray(body.items) && body.items.length <= 5000), 'The list is not valid');
@@ -158,16 +166,17 @@ module.exports = (ctx) => {
     // --- PDF, emel ---
     'GET /api/pdf-slip': { fn: ({ q }) => { const { t, pdf: b } = send.slipOf(store, id(q.get('id'), 'Ticket'), cfg(), q.get('lang')); return pdf(`${t.ticket_no}.pdf`, b); } },
     'GET /api/pdf-invoice': { admin: true, fn: ({ q }) => { const v = store.invoice(id(q.get('id'), 'Invoice')); return pdf(`${v.no}.pdf`, docs.invoice(v, cfg(), q.get('lang'))); } },
+    'GET /api/pdf-receipt': { admin: true, fn: ({ q }) => { const p = store.payment(id(q.get('id'), 'Payment')); return pdf(`${p.no}.pdf`, docs.receipt(p, store.invoice(p.invoice_id), cfg(), q.get('lang'))); } },
     'GET /api/pdf-report': { fn: ({ q }) => {
       const p = period(q), at = text(q.get('at'), 60), ids = store.scaleIds(at); need(p.to > p.from && p.to - p.from <= 367 * 864e5, 'Choose a period of up to one year');
       return pdf(`report-${q.get('from')}-${q.get('to')}.pdf`, docs.report(store.goods({ ...p, ids }), { ...p, scale: !ids ? '' : at.startsWith('site:') ? at.slice(5) : store.scale(ids[0]).name }, cfg(), q.get('lang')));
     } },
     'POST /api/send': { fn: ({ body, user }) => outside(async () => {
-      const k = oneOf(body.kind, ['slip', 'invoice'], 'Document'), to = text(body.to, 200), n = id(body.id, 'Ticket'), lang = body.lang === 'ms' ? 'ms' : 'en';
+      const k = oneOf(body.kind, ['slip', 'invoice', 'receipt'], 'Document'), to = text(body.to, 200), n = id(body.id, 'Ticket'), lang = body.lang === 'ms' ? 'ms' : 'en';
       need(k === 'slip' || user.role === 'admin', 'Admins only'); need(mailOk(to), 'Enter a valid email address');
       const msg = send.build(store, cfg(), k, { id: n }, lang);
       await send.mail(cfg(), { to, ...msg });
-      store.audit(user.username, 'send', k === 'slip' ? n : null, { name: k === 'invoice' ? store.invoice(n).no : '', to });
+      store.audit(user.username, 'send', k === 'slip' ? n : null, { name: k === 'invoice' ? store.invoice(n).no : k === 'receipt' ? store.payment(n).no : '', to });
       return { ok: true };
     }, "The email wasn't sent") },
     'POST /api/mail-test': { admin: true, fn: ({ body }) => outside(async () => { const to = text(body.to, 200); need(mailOk(to), 'Enter a valid email address'); await send.runJob(store, cfg(), { kind: 'test', target: to, body: '{}' }); return { ok: true }; }, "The email wasn't sent") },

@@ -8,6 +8,8 @@ Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian me
 
 - Skrin bertukar hijau hanya apabila berat stabil dan boleh disimpan
 - Lori, tank dan treler, dengan berat setiap kontena dan barang di dalamnya
+- Potongan lembapan, kotoran atau pembungkusan, ikut peratus atau kg, dipaparkan pada slip
+- Timbang sekali untuk lori tetap, guna berat kosong yang sudah direkod
 - Senarai yard untuk kontena dan badan yang ditinggalkan, boleh diambil oleh mana-mana lori
 - Berat pemandu setiap minggu, ditolak daripada berat lori
 - Giliran dengan slot masa, dan skrin luar yang memberitahu pemandu bila perlu masuk
@@ -15,10 +17,12 @@ Membaca berat daripada indicator weighbridge, menunggu berat stabil, kemudian me
 - Kamera yang menyimpan gambar setiap timbangan dan mengisi plat
 - Lampu isyarat dan palang, melalui relay rangkaian
 - Harga, invois dan penyata pembekal, sebagai PDF, melalui emel atau WhatsApp
+- Bayaran separa dengan cara bayaran dan resit bernombor, serta baki pada setiap invois
 - E-invois dihantar terus ke MyInvois LHDN: jualan, nota kredit, debit dan bayaran balik, belian self-billed dan satu invois gabungan setiap bulan, dengan kod QR pada PDF
 - Beberapa weighbridge dan cawangan dalam satu sistem, dan halaman ibu pejabat untuk tapak yang berjauhan
 - [API dan webhook](docs/API.md) untuk sistem lain, dan backup rekod serta gambar yang disulitkan di luar PC
 - Senarai lori dengan berat kosong biasa, dan amaran apabila beratnya lari jauh
+- Peringatan sebelum cukai jalan, PUSPAKOM, lesen memandu dan sijil penentukuran tamat
 - Senarai syarikat dan produk yang mencari ejaan berganda dan menggabungkannya
 - Pembetulan tiket tanpa menyentuh berat, dan rekod siapa buat apa
 - Tiket, slip cetak, CSV dan ringkasan harian, dalam English dan Melayu
@@ -107,6 +111,12 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 - Rekod tapak hanya boleh dilihat di ibu pejabat. Betulkan di tapak itu sendiri.
 - Gambar kamera kekal di tapak.
 
+## Potongan, timbang sekali dan tarikh tamat
+
+- **Potongan:** isi peratus, kg atau kedua-duanya semasa weigh out. Tetapkan potongan biasa bagi sesuatu produk di **Senarai > Produk** dan ia diisi sendiri. Bagi kontena, tetapkan di **Yard**. Slip menunjukkan berat sebelum dan selepas potongan. Selepas tiket selesai, hanya admin boleh mengubahnya, dengan sebab.
+- **Timbang sekali:** apabila lori tetap masuk dengan muatan, hidupkan **Timbang sekali sahaja** untuk guna berat kosongnya yang sudah direkod. Lori tidak perlu ditimbang kosong. Slip menyatakan berat kosong itu direkod lebih awal, dan bila. Tetapkan berapa hari berat itu boleh diguna di **Tetapan > Umum**. 0 mematikannya.
+- **Tarikh tamat:** isi pada setiap lori, pemandu dan weighbridge. **Senarai > Tarikh tamat** menunjukkan apa yang perlu diperbaharui, operator nampak peringatan semasa lori itu ditimbang, dan laporan harian menyenaraikannya.
+
 ## Giliran dan pesanan
 
 - **Giliran:** tempah slot masa untuk lori, atau tekan **Lori sampai** untuk beri nombor. **Panggil** memaparkan nombor di skrin luar. Selepas weigh in, lori keluar daripada giliran.
@@ -126,6 +136,7 @@ Setiap tapak menjalankan DockNet sendiri, jadi timbangan tetap berjalan walaupun
 
 - Tetapkan harga satu tan bagi setiap produk, bagi satu syarikat, atau pada pesanan. **Invois > Belum diinvois** mengumpulkan tiket yang belum masuk invois.
 - Invois yang sudah dikeluarkan kekal dengan harga dan cukainya. Jika salah, batalkan, atau tekan **Pelarasan** untuk keluarkan nota kredit, debit atau bayaran balik. Tiket dalam invois tidak boleh dibatalkan selagi invois itu belum dibatalkan.
+- **Bayaran:** tekan **Rekod bayaran** pada invois untuk jumlah penuh atau sebahagian. Setiap bayaran ada resit sendiri untuk dihantar. Bayaran yang tersilap boleh dibatalkan dengan sebab, dan nombornya tidak diguna semula.
 - Belian menjadi penyata pembekal untuk bayaran.
 - Emel perlukan server emel sendiri (SMTP) di **Tetapan > Penghantaran**. DockNet boleh mengemel slip apabila lori keluar dan laporan setiap hari. WhatsApp dibuka dengan butiran siap ditulis untuk dihantar.
 

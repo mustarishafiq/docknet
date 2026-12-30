@@ -3,6 +3,7 @@
 // ditanda oleh trigger dan dihantar apabila sambungan ada. Kaedah ini digabungkan ke dalam Store.
 const crypto = require('node:crypto');
 const { CREDITED } = require('./notes');
+const { PAID } = require('./extras');
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const KINDS = { t: 'tickets', b: 'boxes', i: 'invoices' };
 const NAMED = { t: 'site_tickets', b: 'site_boxes', i: 'site_invoices' };
@@ -10,9 +11,9 @@ const str = (n) => (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').slice
 const one = (...list) => (v) => (list.includes(v) ? v : list[0]);
 // Data daripada tapak dibersihkan mengikut jenis lajur ini sebelum disimpan.
 const COLS = {
-  t: { ticket_no: str(40), status: one('open', 'closed', 'void'), vehicle: one('lori', 'container', 'tank'), type: one('receive', 'dispatch'), plate: str(20), party: str(80), product: str(80), driver: str(80), do_no: str(80), order_no: str(60), remarks: str(240), in_at: num, in_weight: num, in_by: str(80), in_source: str(10), in_name: str(90), out_at: num, out_weight: num, out_by: str(80), out_source: str(10), out_name: str(90), gross: num, tare: num, net: num, do_weight: num, over_by: num, void_reason: str(200), sim: bit },
-  b: { kind: one('container', 'trailer'), number: str(24), size: str(12), party: str(80), product: str(80), status: one('truck', 'yard', 'out', 'void'), state: one('empty', 'full'), type: one('receive', 'dispatch'), in_ticket: num, in_no: str(40), in_plate: str(20), in_at: num, out_ticket: num, out_no: str(40), out_plate: str(20), out_at: num, empty_w: num, full_w: num, net: num, joint: num, joint_state: one('empty', 'full'), sim: bit },
-  i: { no: str(40), type: one('dispatch', 'receive'), party: str(80), at: num, due: num, net: num, total: num, currency: str(6), status: one('issued', 'paid', 'void'), doc: one('', 'cn', 'con', 'dn', 'rn'), credited: num },
+  t: { ticket_no: str(40), status: one('open', 'closed', 'void'), vehicle: one('lori', 'container', 'tank'), type: one('receive', 'dispatch'), plate: str(20), party: str(80), product: str(80), driver: str(80), do_no: str(80), order_no: str(60), remarks: str(240), in_at: num, in_weight: num, in_by: str(80), in_source: str(10), in_name: str(90), out_at: num, out_weight: num, out_by: str(80), out_source: str(10), out_name: str(90), gross: num, tare: num, net: num, do_weight: num, over_by: num, cut: num, cut_why: str(80), void_reason: str(200), sim: bit },
+  b: { kind: one('container', 'trailer'), number: str(24), size: str(12), party: str(80), product: str(80), status: one('truck', 'yard', 'out', 'void'), state: one('empty', 'full'), type: one('receive', 'dispatch'), in_ticket: num, in_no: str(40), in_plate: str(20), in_at: num, out_ticket: num, out_no: str(40), out_plate: str(20), out_at: num, empty_w: num, full_w: num, net: num, cut: num, joint: num, joint_state: one('empty', 'full'), sim: bit },
+  i: { no: str(40), type: one('dispatch', 'receive'), party: str(80), at: num, due: num, net: num, total: num, currency: str(6), status: one('issued', 'paid', 'void'), doc: one('', 'cn', 'con', 'dn', 'rn'), credited: num, paid: num },
 };
 const LIKE = (q) => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
 const REAL = '(x.sim=0 OR s.sim=1)'; // simulasi hanya dikira bagi tapak yang masih mencuba sistem
@@ -27,7 +28,8 @@ module.exports = (AppError) => ({
       CREATE INDEX IF NOT EXISTS site_tickets_in ON site_tickets(in_at); CREATE INDEX IF NOT EXISTS site_tickets_out ON site_tickets(out_at);
       CREATE INDEX IF NOT EXISTS site_boxes_out ON site_boxes(out_at); CREATE INDEX IF NOT EXISTS site_boxes_status ON site_boxes(status);
       ${Object.entries(KINDS).flatMap(([k, t]) => ['INSERT', 'UPDATE'].map((ev) => `CREATE TRIGGER IF NOT EXISTS hub_${k}_${ev.toLowerCase()} AFTER ${ev} ON ${t} WHEN EXISTS (SELECT 1 FROM kv WHERE k='hub_on') BEGIN INSERT INTO hub_dirty (kind,id) VALUES ('${k}',NEW.id) ON CONFLICT(kind,id) DO UPDATE SET n=n+1; END;`)).join('\n')}`);
-    this.column('site_invoices', 'doc', 'TEXT'); this.column('site_invoices', 'credited', 'REAL');
+    this.column('site_invoices', 'doc', 'TEXT'); this.column('site_invoices', 'credited', 'REAL'); this.column('site_invoices', 'paid', 'REAL');
+    this.column('site_tickets', 'cut', 'REAL'); this.column('site_tickets', 'cut_why', 'TEXT'); this.column('site_boxes', 'cut', 'REAL');
   },
 
   // --- di tapak ---
@@ -45,7 +47,7 @@ module.exports = (AppError) => ({
     return this.all('SELECT * FROM hub_dirty ORDER BY kind DESC, id LIMIT ?', limit).map(({ kind, id, n }) => {
       const r = kind === 't' ? this.get("SELECT t.*, o.no order_no, (t.in_source='sim' OR COALESCE(t.out_source,'')='sim') sim FROM tickets t LEFT JOIN orders o ON o.id=t.order_id WHERE t.id=?", id)
         : kind === 'b' ? this.get('SELECT b.*, i.ticket_no in_no, i.plate in_plate, o.ticket_no out_no, o.plate out_plate FROM boxes b LEFT JOIN tickets i ON i.id=b.in_ticket LEFT JOIN tickets o ON o.id=b.out_ticket WHERE b.id=?', id)
-          : this.get(`SELECT i.*, ${CREDITED} credited FROM invoices i WHERE i.id=?`, id);
+          : this.get(`SELECT i.*, ${CREDITED} credited, ${PAID} paid FROM invoices i WHERE i.id=?`, id);
       if (kind === 't' && r) { r.in_name = scale.get(r.in_scale) || ''; r.out_name = scale.get(r.out_scale) || ''; }
       const d = {}; for (const c in COLS[kind]) if (r && r[c] != null && r[c] !== '') d[c] = r[c];
       return { kind, id, n, d };
@@ -162,7 +164,7 @@ module.exports = (AppError) => ({
     return this.all(`SELECT x.*, s.name site FROM site_boxes x JOIN sites s ON s.id=x.site_id WHERE x.status='yard' ${this.sitesOf(site)} AND (x.number LIKE ? ESCAPE '\\' OR x.party LIKE ? ESCAPE '\\' OR x.product LIKE ? ESCAPE '\\') ORDER BY x.in_at DESC LIMIT 300`, l, l, l);
   },
   siteInvoices({ q = '', status = '', site, offset = 0 }) {
-    const l = LIKE(q), day = new Date().setHours(0, 0, 0, 0), late = status === 'late', plain = "COALESCE(x.doc,'') IN ('','dn')", left = 'x.total-COALESCE(x.credited,0)', st = late ? 'issued' : status;
+    const l = LIKE(q), day = new Date().setHours(0, 0, 0, 0), late = status === 'late', plain = "COALESCE(x.doc,'') IN ('','dn')", left = 'x.total-COALESCE(x.credited,0)-COALESCE(x.paid,0)', st = late ? 'issued' : status;
     const w = `FROM site_invoices x JOIN sites s ON s.id=x.site_id WHERE (?='' OR (x.status=? AND (x.status='void' OR ${plain}))) ${late ? `AND x.due<${day} AND ${left}>0` : ''} ${this.sitesOf(site)} AND (x.no LIKE ? ESCAPE '\\' OR x.party LIKE ? ESCAPE '\\')`, a = [st, st, l, l];
     const sum = (t) => this.get(`SELECT COALESCE(ROUND(SUM(${left}),2),0) n, COALESCE(ROUND(SUM(CASE WHEN x.due<? THEN ${left} END),2),0) late FROM site_invoices x WHERE ${plain} AND x.status='issued' AND x.type=? ${this.sitesOf(site)}`, day, t);
     return { rows: this.all(`SELECT x.*, s.name site ${w} ORDER BY x.at DESC, x.id DESC LIMIT 100 OFFSET ?`, ...a, offset), total: this.get(`SELECT COUNT(*) n ${w}`, ...a).n, owed: sum('dispatch'), owing: sum('receive') };

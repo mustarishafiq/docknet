@@ -171,7 +171,7 @@ test('nota debit dan bayaran balik: baki, bayaran, had, kod LHDN dan batal', { t
   }
   const csv = (await api(`export-invoices?from=${day}&to=${day}&lang=en`)).raw.toString(); assert.match(csv, /Debit note/); assert.match(csv, /Refund note/); assert.ok(csv.includes(`-${r.total}`) && !csv.includes(`-${d.total}`));
   const pub = s.publicInvoice(s.invoice(d.id)); assert.deepEqual([pub.document, pub.for_invoice, pub.credited], ['debit_note', v.no, dc.total]);
-  assert.equal(await code(act(d.id, 'void')), 'has_note'); for (const n of [dc, d, r]) assert.equal((await act(n.id, 'void')).body.mi_status, 'cancelled'); assert.equal((await act(v.id, 'unpaid')).status, 200); assert.equal(await owed(), v.total);
+  assert.equal(await code(act(d.id, 'void')), 'has_note'); assert.equal((await act(dc.id, 'void')).body.mi_status, 'cancelled'); assert.equal(await code(act(d.id, 'void')), 'has_payment'); await act(d.id, 'unpaid'); for (const n of [d, r]) assert.equal((await act(n.id, 'void')).body.mi_status, 'cancelled'); assert.equal((await act(v.id, 'unpaid')).status, 200); assert.equal(await owed(), v.total);
   // Belian self-billed: 13 dan 14
   await api('price', { type: 'receive', product: 'Sawit', party: '', price: 40, since: '2020-01-01' });
   s.weighOut(s.weighIn({ vehicle: 'lori', type: 'receive', plate: 'KAA1', party: 'Pak Mat', product: 'Sawit', driver: '', do_no: '', remarks: '' }, W(32000), O).id, OUT, W(12000), O);

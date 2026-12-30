@@ -172,7 +172,7 @@ async function orderModal(id) {
 }
 const editOrder = (t) => (!mods.orders || (!orders.length && !t.order_id) ? '' : `<label class="full">${L('Order')}<select name="order_id"><option value="">${L('No order')}</option>${orders.filter((o) => t.vehicle === 'container' || o.type === t.type || o.id === t.order_id).map((o) => `<option value="${o.id}" ${o.id === t.order_id ? 'selected' : ''}>${esc([o.no, o.product].filter(Boolean).join(', '))}</option>`).join('')}${t.order_id && !orders.some((o) => o.id === t.order_id) ? `<option value="${t.order_id}" selected>${esc(t.order_no)}</option>` : ''}</select></label>`);
 function orderLines(t, d) {
-  const x = doDiff(t.do_weight, t.net, t.do_limit);
+  const x = doDiff(t.do_weight, rawOf(t), t.do_limit);
   return d(L('Order'), esc(t.order_no)) + d(L('DO number'), esc(t.do_no)) + d(L('Weight on the DO'), t.do_weight && `<b class="num">${kg(t.do_weight)} kg</b>${x ? `<br><span class="small num ${x.odd ? 'amber' : 'soft'}">${L('Difference')} ${x.text}</span>` : ''}`);
 }
 
@@ -202,5 +202,6 @@ const moreLog = (d, listed) => ({
   barrier: () => [L('Barrier opened: {0}', d.name)], api_key: () => [d.remove ? L('API key removed: {0}', d.name) : L('API key added: {0}', d.name)],
   price: () => [listed(L('Price added: {0}', d.name), L('Price updated: {0}', d.name), L('Price deleted: {0}', d.name)), cash(d.price)],
   invoice: () => [{ issued: L('Invoice issued: {0}', d.name), paid: L('Invoice paid: {0}', d.name), unpaid: L('Marked unpaid: {0}', d.name), void: L('Voided: {0}', d.name), credit: L('Credit note {0} for {1}', d.name, d.of), debit: L('Debit note {0} for {1}', d.name, d.of), refund: L('Refund note {0} for {1}', d.name, d.of), combined: L('Combined invoice issued: {0}', d.name) }[d.act], d.total != null ? cash(d.total) : '', d.reason],
+  payment: () => [d.cancel ? L('Payment cancelled: {0}', d.name) : L('Payment recorded: {0}', d.name), d.of, d.amount != null ? cash(d.amount) : '', PAY[d.method], d.reason],
   send: () => [L('Emailed: {0}', d.name || L('Weighing slip')), d.to],
 });

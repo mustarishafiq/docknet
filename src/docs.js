@@ -27,21 +27,29 @@ function pairs(d, list, cols = 2) {
 }
 const TYPE = { receive: 'Delivery', dispatch: 'Collection' }, VEH = { lori: 'Lorry', container: 'Trailer', tank: 'Tanker' };
 
+const r3 = (n) => Math.round(n * 1000) / 1000, raw = (t) => r3(t.net + (t.cut || 0)); // DO dibandingkan dengan berat sebelum potongan
+const cutText = (x, L, short) => [short ? '' : L('{0} kg deducted', kg(x.cut)), [x.cut_kg && `${kg(x.cut_kg)} kg`, x.cut_pct && `${x.cut_pct}%`].filter(Boolean).join(' + '), x.cut_why].filter(Boolean).join(', ');
+const DUE = { road_tax: 'Road tax', inspect: 'PUSPAKOM inspection', licence: 'Driving licence', calib: 'Calibration certificate' };
+const dueLine = (x, L) => `${x.name}, ${L(DUE[x.kind])}: ${x.days < 0 ? L('expired {0}', x.on) : L('until {0}', x.on)}`;
+const PAY = { transfer: 'Bank transfer', cash: 'Cash', cheque: 'Cheque', card: 'Card', qr: 'QR or e-wallet', other: 'Other' };
+const payName = (v) => (v.type === 'dispatch' ? 'Receipt' : 'Payment voucher');
 function slip(t, c, lang, order) {
-  const { L, time } = tools(lang), box = t.vehicle === 'container', d = new Pdf(box ? 'a4' : 'a5l', 32), KIND = { trailer: L('Chassis'), container: L('Container') }, STATE = { empty: L('Empty'), full: L('Loaded') };
-  const src = (s) => (s === 'manual' ? ' (manual)' : s === 'sim' ? L(' (SIMULATED)') : ''), less = (w) => (t.driver_varies ? (w ? ` (${L('less driver {0} kg', kg(w))})` : L(' (without driver)')) : '');
+  const { L, time, day } = tools(lang), box = t.vehicle === 'container', d = new Pdf(box ? 'a4' : 'a5l', 32), KIND = { trailer: L('Chassis'), container: L('Container') }, STATE = { empty: L('Empty'), full: L('Loaded') };
+  const src = (s) => (s === 'manual' ? ' (manual)' : s === 'sim' ? L(' (SIMULATED)') : s === 'tare' ? L(' (recorded {0})', day(t.tare_at)) : ''), less = (w) => (t.driver_varies ? (w ? ` (${L('less driver {0} kg', kg(w))})` : L(' (without driver)')) : '');
   letterhead(d, c, L('WEIGHING SLIP'), t.ticket_no, t.status === 'void' ? L('VOID') : t.status === 'open' ? L('STILL ON SITE') : '');
   pairs(d, [[L('Plate'), t.plate], [L('Vehicle'), L(VEH[t.vehicle])], !box && [L('Purpose'), L(TYPE[t.type])], [L('Company'), t.party], [L('Product'), t.product], [L('Driver'), [...new Set([t.driver, t.out_driver])].filter(Boolean).join(', ')], [L('DO number'), t.do_no], [L('Order'), order], [L('Notes'), t.remarks]].filter(Boolean));
   if (box) {
     const text = (w) => (w.units.length ? w.units.map((u) => { const b = t.boxes.find((x) => x.id === u.box); return `${b.number} ${STATE[u.state].toLowerCase()}`; }).join(' + ') : L('prime mover only'));
     d.table([{ label: L('Weighing'), w: 5, get: (w) => w }, { label: L('Time'), w: 3, get: (w) => w }, { label: 'kg', w: 2, get: (w) => w }].map((x, i) => ({ ...x, align: i === 2 ? 'right' : '', get: (r) => r[i] })), t.weighings.map((w, i) => [`${i + 1}. ${text(w)}${less(w.dw)}${src(w.source)}`, time(w.at), kg(w.weight)]));
     d.y += 14;
-    d.table([['Unit', 4], [L('Empty'), 2], [L('Loaded'), 2], [L('Goods'), 2]].map(([label, w], i) => ({ label, w, align: i ? 'right' : '', bold: i === 3, get: (r) => r[i] })), [[L('Prime mover'), kg(t.truck), '', ''], ...t.boxes.map((b) => [`${KIND[b.kind]} ${b.number}${b.product ? `, ${b.product}` : ''}`, kg(b.empty_w) + (b.empty_manual != null ? '*' : ''), kg(b.full_w), kg(b.net)])]);
+    d.table([['Unit', 4], [L('Empty'), 2], [L('Loaded'), 2], [L('Goods'), 2]].map(([label, w], i) => ({ label, w, align: i ? 'right' : '', bold: i === 3, get: (r) => r[i] })), [[L('Prime mover'), kg(t.truck), '', ''], ...t.boxes.map((b) => [`${KIND[b.kind]} ${b.number}${b.product ? `, ${b.product}` : ''}`, kg(b.empty_w) + (b.empty_manual != null ? '*' : ''), kg(b.full_w), kg(b.net) + (b.cut ? '**' : '')])]);
+    d.y += 5; for (const b of t.boxes) if (b.cut) d.para(`** ${b.number}: ${cutText(b, L)}`, d.m, d.w - 2 * d.m, { size: 9, color: SOFT });
   } else {
     d.table([['', 4], [L('Time'), 4], ['Operator', 3], ['kg', 3]].map(([label, w], i) => ({ label, w, align: i === 3 ? 'right' : '', get: (r) => r[i] })), [[L('In') + less(t.in_dw) + src(t.in_source), time(t.in_at), t.in_by, kg(t.in_weight)], [L('Out') + less(t.out_dw) + src(t.out_source), time(t.out_at), t.out_by || '', kg(t.out_weight)]], { size: 10 });
+    if (t.cut) { d.y += 6; for (const [k, v] of [[L('Before deduction'), kg(r3(t.net + t.cut))], [`${L('Deduction')}: ${cutText(t, L, true)}`, `-${kg(t.cut)}`]]) { d.text(k, d.m + 6, d.y + 10, { size: 10, color: SOFT, max: 380 }).text(v, d.w - d.m - 6, d.y + 10, { size: 10, align: 'right' }); d.y += 15; } }
   }
-  d.y += 8; d.rect(d.m, d.y, d.w - 2 * d.m, 30, '#e3ebff').text(box ? L('GOODS OUT (kg)') : L('NET WEIGHT'), d.m + 10, d.y + 20, { size: 11, bold: true }).text(`${kg(t.net)} kg`, d.w - d.m - 10, d.y + 21, { size: 15, bold: true, align: 'right' }); d.y += 40;
-  if (t.do_weight != null && t.net != null && !box) d.para(`${L('Weight on the DO')}: ${kg(t.do_weight)} kg, ${L('difference {0} kg', (t.net > t.do_weight ? '+' : '') + kg(Math.round((t.net - t.do_weight) * 10) / 10))}`, d.m, d.w - 2 * d.m, { size: 9, color: SOFT });
+  d.y += 8; if (!box || t.net != null) { d.rect(d.m, d.y, d.w - 2 * d.m, 30, '#e3ebff').text(box ? L('GOODS OUT (kg)') : L('NET WEIGHT'), d.m + 10, d.y + 20, { size: 11, bold: true }).text(`${kg(t.net)} kg`, d.w - d.m - 10, d.y + 21, { size: 15, bold: true, align: 'right' }); d.y += 40; }
+  if (t.do_weight != null && t.net != null && !box) d.para(`${L('Weight on the DO')}: ${kg(t.do_weight)} kg, ${L('difference {0} kg', (raw(t) > t.do_weight ? '+' : '') + kg(Math.round((raw(t) - t.do_weight) * 10) / 10))}`, d.m, d.w - 2 * d.m, { size: 9, color: SOFT });
   if (t.edits?.length) d.para(L('Corrected {0} by {1}', time(t.edits[0].at), t.edits[0].by), d.m, d.w - 2 * d.m, { size: 9, color: SOFT });
   const y = Math.max(d.y + 34, d.h - 52), w = (d.w - 2 * d.m - 40) / 2;
   ['Operator', L('Driver')].forEach((s, i) => { const x = d.m + i * (w + 40); d.line(x, y, x + w, y, INK).text(s, x, y + 13, { size: 9, color: SOFT }); });
@@ -67,6 +75,7 @@ function invoice(v, c, lang) {
   for (const [k, a] of [...(v.net ? [[L('Net weight'), `${kg(v.net)} kg`]] : []), [L('Subtotal'), cash(v.subtotal, v.currency)], ...(v.tax_rate ? [[`${v.tax_name || L('Tax')} ${v.tax_rate}%`, cash(v.tax, v.currency)]] : [])]) { d.text(k, 340, d.y + 10, { size: 10, color: SOFT }).text(a, x, d.y + 10, { size: 10, align: 'right' }); d.y += 17; }
   d.rect(330, d.y + 2, x - 330, 28, '#e3ebff').text(L('Total'), 340, d.y + 21, { size: 12, bold: true }).text(cash(v.total, v.currency), x - 10, d.y + 21, { size: 14, bold: true, align: 'right' }); d.y += 46;
   if (v.credited) { d.text(v.refunded >= v.credited ? L('Refunded') : v.refunded ? L('Credited and refunded') : L('Credited'), 340, d.y - 4, { size: 10, color: SOFT }).text(`-${cash(v.credited, v.currency)}`, x - 10, d.y - 4, { size: 10, align: 'right' }).text(v.status === 'paid' && owed ? L('After adjustments') : L('Balance'), 340, d.y + 12, { size: 10, bold: true }).text(cash(v.total - v.credited, v.currency), x - 10, d.y + 12, { size: 10, bold: true, align: 'right' }); d.y += 28; }
+  if (v.pays?.length && v.status !== 'void') { for (const [k, a, b] of [[L('Paid'), `-${cash(v.paid, v.currency)}`], [L('Balance'), cash(v.left, v.currency), 1]]) { d.text(k, 340, d.y - 4, { size: 10, bold: b, color: b ? INK : SOFT }).text(a, x - 10, d.y - 4, { size: 10, bold: b, align: 'right' }); d.y += 16; } d.y += 4; }
   if (v.notes && v.lines[0]?.item !== 'a') d.para(v.notes, d.m, d.w - 2 * d.m, { size: 9.5 });
   if (sale && owed && c.bank) { d.y += 6; d.para(L('Payment details'), d.m, 400, { size: 9, color: SOFT }); d.para(c.bank, d.m, d.w - 2 * d.m, { size: 9.5 }); }
   if (mi) { // salinan bercetak e-invois: kod QR menuju halaman pengesahan LHDN
@@ -79,7 +88,18 @@ function invoice(v, c, lang) {
   }
   return d.end((i, n) => `${v.no}   ${L('Page {0} of {1}', i, n)}`);
 }
-function report(rows, { from, to, scale }, c, lang) {
+function receipt(p, v, c, lang) {
+  const { L, day } = tools(lang), d = new Pdf('a5l', 32), sale = v.type === 'dispatch', R = d.w - d.m;
+  letterhead(d, c, sale ? L('RECEIPT') : L('PAYMENT VOUCHER'), p.no, p.void ? L('CANCELLED') : '');
+  pairs(d, [[sale ? L('Received from') : L('Paid to'), v.party], [L('Date'), day(p.at)], [L('For invoice'), v.no], [L('Payment method'), L(PAY[p.method])], [L('Reference'), p.ref], [L('Recorded by'), p.by]]);
+  d.y += 4; d.rect(d.m, d.y, R - d.m, 34, '#e3ebff').text(L('Amount paid'), d.m + 12, d.y + 22, { size: 11, bold: true }).text(cash(p.amount, v.currency), R - 12, d.y + 23, { size: 16, bold: true, align: 'right' }); d.y += 48;
+  const upto = p.void ? null : v.pays.filter((x) => x.at < p.at || (x.at === p.at && x.id <= p.id)).reduce((a, x) => a + x.amount, 0), less = v.credited - v.refunded;
+  if (upto != null) for (const [k, a, b] of [[L('Invoice total'), cash(v.total, v.currency)], less > 0 && [L('Credited'), `-${cash(less, v.currency)}`], [L('Paid so far'), `-${cash(upto, v.currency)}`], [L('Balance'), cash(Math.max(0, v.total - less - upto), v.currency), 1]].filter(Boolean)) { d.text(k, R - 250, d.y + 10, { size: 10, bold: b, color: b ? INK : SOFT }).text(a, R - 12, d.y + 10, { size: 10, bold: b, align: 'right' }); d.y += 16; }
+  const y = Math.max(d.y + 30, d.h - 52), w = (R - d.m - 40) / 2;
+  [L('Prepared by'), sale ? L('Paid by') : L('Received by')].forEach((s, i) => { const x = d.m + i * (w + 40); d.line(x, y, x + w, y, INK).text(s, x, y + 13, { size: 9, color: SOFT }); });
+  return d.end();
+}
+function report(rows, { from, to, scale, due = [] }, c, lang) {
   const { L, day, time } = tools(lang), d = new Pdf('a4', 40), until = to - 1, one = day(from) === day(until);
   letterhead(d, c, L('WEIGHING REPORT'), one ? day(from) : `${day(from)} – ${day(until)}`);
   if (scale) d.para(scale, d.m, 400, { size: 10, color: SOFT });
@@ -92,9 +112,10 @@ function report(rows, { from, to, scale }, c, lang) {
     d.table([{ label, w: 5, get: (g) => g.n }, { label: L('Loads'), w: 1.4, align: 'right', get: (g) => String(g.c) }, { label: L('Received (kg)'), w: 2.3, align: 'right', get: (g) => (g.receive ? kg(g.receive) : '–') }, { label: L('Dispatched (kg)'), w: 2.3, align: 'right', get: (g) => (g.dispatch ? kg(g.dispatch) : '–') }], [...m.values()].sort((a, b) => b.receive + b.dispatch - a.receive - a.dispatch));
     d.y += 16;
   };
+  if (due.length) { d.table([{ label: L('Expiry dates'), w: 4, get: (x) => [x.name, x.party].filter(Boolean).join(', ') }, { label: L('Document'), w: 3, get: (x) => L(DUE[x.kind]) }, { label: L('Expires'), w: 2.4, align: 'right', get: (x) => (x.days < 0 ? L('expired {0}', day(x.on)) : day(x.on)) }], due); d.y += 16; }
   if (!rows.length) { d.para(L('No completed tickets in this period.'), d.m, 400, { color: SOFT }); return d.end(); }
   group('product', L('Product')); group('party', L('Company'));
   d.table([{ label: L('Out'), w: 2.6, get: (r) => time(r.at) }, { label: L('Ticket'), w: 2.5, get: (r) => r.ticket_no }, { label: L('Plate'), w: 1.5, get: (r) => r.plate }, { label: L('Purpose'), w: 1.9, get: (r) => L(TYPE[r.type]) }, { label: L('Company'), w: 2.6, get: (r) => r.party || '–' }, { label: L('Product'), w: 2.4, get: (r) => [r.product, r.unit].filter(Boolean).join(', ') || '–' }, { label: 'Net (kg)', w: 1.5, align: 'right', get: (r) => kg(r.net) }], rows, { size: 7.5 });
   return d.end((i, n) => `${c.company}   ${L('Page {0} of {1}', i, n)}`);
 }
-module.exports = { slip, invoice, report, docName, cash, kg };
+module.exports = { slip, invoice, receipt, report, docName, payName, dueLine, PAY, cash, kg };

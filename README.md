@@ -8,6 +8,8 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 
 - The screen turns green only when the weight is stable and ready to save
 - Lorries, tankers and trailers, with the weight of each container and the goods inside
+- Deductions for moisture, dirt or packaging, by percentage or kg, shown on the slip
+- One weighing for regular lorries, using the empty weight already recorded
 - A yard list of containers and chassis that were left behind, to be picked up by any lorry
 - Weekly driver weights, taken off the lorry weight
 - A queue with booked time slots, and an outdoor screen that tells drivers when to come in
@@ -15,10 +17,12 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 - Cameras that keep a picture of every weighing and fill in the plate
 - Traffic lights and a barrier, through a network relay
 - Prices, invoices and supplier statements, as PDF, by email or WhatsApp
+- Part payments with a method and a numbered receipt, and the balance on each invoice
 - E-invoices sent straight to LHDN MyInvois: sales, credit, debit and refund notes, self-billed purchases and one combined invoice a month, with the QR code on the PDF
 - Several weighbridges and branches in one system, and a head office page for sites that are far apart
 - An [API and webhook](docs/API.md) for other systems, and an encrypted backup of records and pictures outside the PC
 - A list of lorries with their usual empty weight, and a warning when one is far off
+- Reminders before road tax, PUSPAKOM, driving licences and calibration certificates expire
 - Company and product lists that find spelling duplicates and merge them
 - Ticket corrections that never touch the weights, and a record of who did what
 - Tickets, printed slips, CSV and a daily summary, in English and Malay
@@ -37,6 +41,10 @@ Reads the weight from a weighbridge indicator, waits until it is stable, then sa
 | ![Head office page with the live weight and tonnes of every site](docs/images/sites.webp) | ![A sales invoice accepted by LHDN](docs/images/myinvois.webp) |
 | **Credit, debit or refund** | **Combined invoice for the month** |
 | ![A refund for one load of a paid invoice](docs/images/credit.webp) | ![Sales of the month that go to LHDN as one e-invoice](docs/images/combined.webp) |
+| **Weigh once** | **Deduction** |
+| ![A regular lorry finished in one weighing with its recorded empty weight](docs/images/once.webp) | ![A ticket with weight taken off for moisture and packaging](docs/images/deduction.webp) |
+| **Part payments** | **Expiry dates** |
+| ![An invoice with two payments and the balance](docs/images/payments.webp) | ![Road tax, inspection, licence and calibration dates that are due](docs/images/expiry.webp) |
 | **Lists** | **Activity** |
 | ![Lorries with their usual empty weight, one of them unusual](docs/images/lists.webp) | ![Who weighed and corrected each ticket](docs/images/activity.webp) |
 
@@ -132,6 +140,12 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 - Records from a site are read-only at the head office. Correct them at the site.
 - Camera pictures stay at the site.
 
+## Deductions, weighing once and expiry dates
+
+- **Deduction:** enter a percentage, kg or both when weighing out. Give a product its usual deduction in **Lists > Products** and it is filled in by itself. For a container, set it in **Yard**. The slip shows the weight before and after. Once a ticket is completed, only an admin can change it, with a reason.
+- **Weigh once:** when a regular lorry comes in loaded, switch on **Weigh once only** to use its recorded empty weight. It then does not need to come back empty. The slip shows that the empty weight was recorded earlier, and when. Set how many days a recorded weight can be used in **Settings > General**. 0 turns this off.
+- **Expiry dates:** enter them on each lorry, driver and weighbridge. **Lists > Expiry dates** shows what is due, the operator sees a reminder when the lorry is weighed, and the daily report lists them.
+
 ## Queue and orders
 
 - **Queue:** book a lorry into a time slot, or press **Lorry arrived** to give it a number. **Call** shows the number on the outdoor screen. Weighing in takes the lorry out of the queue.
@@ -151,6 +165,7 @@ Each site runs its own DockNet, so weighing continues when the internet is down.
 
 - Set a price per tonne for each product, for one company, or on the order. **Invoices > To invoice** gathers the tickets that are not on an invoice yet.
 - An issued invoice keeps its prices and tax. If something is wrong, void it, or press **Adjust** to issue a credit, debit or refund note. A ticket on an invoice can't be voided until that invoice is voided.
+- **Payments:** press **Record payment** on an invoice for the full amount or part of it. Each one gets its own receipt to send. A payment entered by mistake can be cancelled with a reason, and its number is not used again.
 - Purchases become a supplier statement for payment.
 - Email needs your own mail server (SMTP) in **Settings > Sending**. DockNet can email the slip when a lorry leaves and a report every day. WhatsApp opens with the details written out, ready to send.
 
